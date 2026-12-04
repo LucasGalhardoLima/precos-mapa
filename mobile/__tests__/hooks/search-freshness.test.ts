@@ -96,6 +96,7 @@ describe('sortPricedFirst', () => {
     hasPriceToday,
     price: hasPriceToday ? 1 : null,
     winnerStoreName: hasPriceToday ? 'Tenda' : null,
+    winnerStoreId: hasPriceToday ? 'tenda-id' : null,
     singleStore: true,
   });
 

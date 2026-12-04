@@ -6,11 +6,11 @@ appId: com.poup.consumer
 ---
 - openLink: ${URL}
 - extendedWaitUntil:
-    visible: "Open in.*"
+    visible: "Open in.*|Abrir com.*"
     timeout: 5000
     optional: true
 - runFlow:
     when:
-      visible: "Open in.*"
+      visible: "Open in.*|Abrir com.*"
     commands:
-      - tapOn: "Open"
+      - tapOn: "Open|Abrir"

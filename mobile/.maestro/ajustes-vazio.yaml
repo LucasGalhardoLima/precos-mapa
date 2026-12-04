@@ -19,12 +19,13 @@ appId: com.poup.consumer
 - assertVisible: "Matão.*"
 - assertVisible: "NOTIFICAÇÕES"
 - assertVisible: "Avisar quando um item baixar"
-# Rodapé: em main "sobre" e "termos" são texto simples (sem destino). A política de
-# privacidade (#91, ainda não mergeado) os transforma em links e mostra
-# "privacidade"; enquanto a URL for placeholder, nada disso pode virar link morto.
-- assertVisible: "sobre"
-- assertVisible: "termos"
-- assertNotVisible: "privacidade"
+# Rodapé: sobre · termos · privacidade (links, #91). O rodapé só existe quando o build
+# tem EXPO_PUBLIC_PRIVACY_URL (sem URL real não mostra link morto), por isso o Metro
+# destes fluxos precisa dela: EXPO_PUBLIC_PRIVACY_URL=https://precos-mapa.vercel.app/privacidade
+# Cada link leva chevron (linha tocável), então o texto do elemento é "sobre ›".
+- assertVisible: "sobre.*"
+- assertVisible: "termos.*"
+- assertVisible: "privacidade.*"
 - takeScreenshot: ajustes-vazio
 # Folha "trocar" (os 4 mercados) abre e fecha sem mudar nada.
 - tapOn: "trocar.*"
