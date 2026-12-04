@@ -48,6 +48,9 @@ export interface SearchResult {
   hasPriceToday: boolean;
   price: number | null;
   winnerStoreName: string | null;
+  // The uuid analytics_events.store_id expects — winnerStoreName is a label and
+  // was once sent in its place (every search_result_viewed insert was refused).
+  winnerStoreId: string | null;
   // Comparação entre mercados só com EAN (decisão 3) — the data layer
   // already enforces this at product-dedup time, so ">1 store priced" is
   // sufficient here to tell "menor no X" from "só no X".
@@ -62,10 +65,10 @@ export function mapSearchRow(row: RawSearchRow): SearchResult {
   // has_active_price also count stale rows (and the reference price).
   const fresh = row.has_active_price && row.cheapest_price != null ? row.prices.filter(isFreshEntry) : [];
   if (fresh.length === 0) {
-    return { ...base, hasPriceToday: false, price: null, winnerStoreName: null, singleStore: row.prices.length <= 1 };
+    return { ...base, hasPriceToday: false, price: null, winnerStoreName: null, winnerStoreId: null, singleStore: row.prices.length <= 1 };
   }
   const winner = fresh.reduce((best, p) => (p.price < best.price ? p : best));
-  return { ...base, hasPriceToday: true, price: winner.price, winnerStoreName: winner.store_name, singleStore: fresh.length <= 1 };
+  return { ...base, hasPriceToday: true, price: winner.price, winnerStoreName: winner.store_name, winnerStoreId: winner.store_id, singleStore: fresh.length <= 1 };
 }
 
 // "Sem preço hoje" goes to the end of the list (docs/poup-mlp-decisoes.md,

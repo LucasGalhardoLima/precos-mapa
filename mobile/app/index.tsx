@@ -101,7 +101,7 @@ export default function RaizScreen() {
     trackSearch(
       query.trim(),
       results.length,
-      results.map((r) => r.winnerStoreName).filter((s): s is string => !!s),
+      results.map((r) => r.winnerStoreId).filter((id): id is string => !!id),
     );
     // Only re-fire when the result set itself changes, not on every
     // keystroke re-render — trackSearch/query/resultadoActive are stable
