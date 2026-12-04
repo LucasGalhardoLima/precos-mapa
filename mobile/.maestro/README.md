@@ -5,7 +5,8 @@ Rodam no iOS Simulator, sem aparelho físico. Dados são reais (Supabase), entã
 ## Pré-requisitos
 - Maestro 2.x e **Java 17+** (`JAVA_HOME=$(/usr/libexec/java_home -v 21)`; o padrão da máquina pode ser o 11).
 - Build de dev instalado no simulador: `npx expo run:ios --device <udid> --no-bundler`. Mudou `app.json` (ex.: texto de permissão)? Rode `npx expo prebuild --platform ios --no-install` antes (apaga e recria `ios/`, gitignored).
-- Metro de pé: `npx expo start --dev-client`.
+- Metro de pé: `npx expo start --dev-client`. Para `ajustes-vazio`, suba-o com `EXPO_PUBLIC_PRIVACY_URL=https://precos-mapa.vercel.app/privacidade`: sem essa variável o rodapé "sobre · termos · privacidade" não é renderizado (de propósito: sem URL real não há link morto).
+- Idioma do simulador: o diálogo "Open in Poup?" segue o idioma (um simulador zerado volta em pt-BR: "Abrir com “Poup”?"). Os sub-fluxos tratam os dois.
 
 ## Build e2e e dados de teste (leia antes de rodar fluxos que concluem onboarding ou Acompanhar)
 Os fluxos rodam contra o Supabase de produção. O que escreve só pode rodar com um build **marcado**:

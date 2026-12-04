@@ -1,6 +1,8 @@
-# Resposta, estado 3d "Sem preço hoje": o Camil 1 kg é achado pela busca (não por
-# id) para cobrir também a linha cinza "—" do Resultado levando a esta tela.
-# Só leitura. Depende de dados reais: o Camil precisa seguir sem preço de hoje.
+# Resposta, estado 3d "Sem preço hoje": a primeira linha "sem preço hoje" da busca
+# (não um produto fixo) cobre também a linha cinza "—" do Resultado levando a esta
+# tela. Só leitura. Antes era o "Arroz Branco Camil Tipo 1 1kg", mas a normalização
+# diária do catálogo renomeia produtos e o fluxo quebrava sem o app ter mudado.
+# Depende só de a busca "arroz branco" ter alguma linha sem preço hoje.
 appId: com.poup.consumer
 ---
 - runFlow: _ate-raiz.yaml
@@ -10,15 +12,16 @@ appId: com.poup.consumer
     visible: "[1-9][0-9]* PRODUTOS.*"
     timeout: 20000
 - pressKey: Enter
-# Linhas sem preço hoje ficam no fim da lista (cinza, "—"): estende e rola até o Camil.
+# Linhas sem preço hoje ficam no fim da lista (cinza, "—"): estende e rola até a primeira.
 - scrollUntilVisible:
     element: "ver mais [0-9]+.*"
     timeout: 30000
 - tapOn: "ver mais [0-9]+.*"
+# A linha é um elemento só (nome + subtítulo), então casa pelo texto inteiro.
 - scrollUntilVisible:
-    element: "Arroz Branco Camil Tipo 1 1kg.*"
+    element: ".*sem preço hoje.*"
     timeout: 30000
-- tapOn: "Arroz Branco Camil Tipo 1 1kg.*"
+- tapOn: ".*sem preço hoje.*"
 - extendedWaitUntil:
     visible: "ONDE"
     timeout: 20000

@@ -12,13 +12,16 @@ appId: com.poup.consumer
 # então trata cada um, em ordem. Depois de tocar em "Open" pode vir o aviso do
 # menu de desenvolvedor, que também só surge depois que o Metro termina o bundle.
 - extendedWaitUntil:
-    visible: "Open in.*|Continue|Digitar minha cidade.*"
+    visible: "Open in.*|Abrir com.*|Continue|Digitar minha cidade.*"
     timeout: 90000
 - runFlow:
     when:
-      visible: "Open in.*"
+      visible: "Open in.*|Abrir com.*"
     commands:
-      - tapOn: "Open"
+      # O diálogo do sistema segue o idioma do simulador (um simulador zerado volta
+      # em pt-BR: "Abrir com “Poup”?" / "Abrir"); procurar só o texto em inglês
+      # deixava o diálogo na frente e todo fluxo falhava logo depois.
+      - tapOn: "Open|Abrir"
 - extendedWaitUntil:
     visible: "Continue|Digitar minha cidade.*"
     timeout: 90000
