@@ -16,6 +16,12 @@ on:
   schedule:
     - cron: '0 6 * * *' # 03:00 BRT — ahead of the app's own process-import cron (05:00 UTC)
   workflow_dispatch:
+    inputs:
+      retailer:
+        description: 'Run a single retailer (default: all four)'
+        type: choice
+        default: all
+        options: [all, amarelinha, jauserve, savegnago, tenda-atacado]
 
 jobs:
   scrape:
@@ -27,7 +33,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        retailer: [amarelinha, jauserve, savegnago, tenda-atacado]
+        # Schedule runs have no inputs, so empty/'all' both mean the full list.
+        retailer: ${{ fromJSON(inputs.retailer && inputs.retailer != 'all' && format('["{0}"]', inputs.retailer) || '["amarelinha","jauserve","savegnago","tenda-atacado"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
