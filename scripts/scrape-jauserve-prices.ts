@@ -67,6 +67,7 @@ import type { Client } from 'pg';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { connectAsServiceRole, createDirectScraperDb, createRestScraperDb, type ScraperDb } from '../src/lib/scraper-db';
+import { finishScrapeSanity, previousSkuCount } from './lib/sanity-check';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -341,6 +342,8 @@ async function main() {
     process.exit(1);
   }
   console.log(`Store: ${store.name} (${store.id})`);
+  const runStartedAt = new Date();
+  const previousCount = await previousSkuCount(db, store.id);
 
   let storeCookie: string;
   try {
@@ -499,6 +502,7 @@ async function main() {
     console.log('Full catalog covered — checkpoint cleared so the next run does a fresh refresh.');
   }
   console.log('════════════════════════════════════');
+  await finishScrapeSanity(db, { retailer: 'jauserve', storeId: store.id, runStartedAt, previous: previousCount, skip: DRY_RUN || limitArg() !== undefined });
   if (directClient) await directClient.end();
 }
 

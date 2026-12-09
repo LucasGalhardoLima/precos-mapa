@@ -75,6 +75,7 @@ import type { Client } from 'pg';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { connectAsServiceRole, createDirectScraperDb, createRestScraperDb, type ScraperDb } from '../src/lib/scraper-db';
+import { finishScrapeSanity, previousSkuCount } from './lib/sanity-check';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -340,6 +341,8 @@ async function main() {
   }
   console.log(`Stores (all get the same scraped price — see file header point 3):`);
   for (const s of stores) console.log(`  ${s.name} (${s.id})`);
+  const runStartedAt = new Date();
+  const previousCount = await previousSkuCount(db, stores[0].id);
   console.log('');
 
   const cookie = await getMataoSessionCookie();
@@ -518,6 +521,7 @@ async function main() {
     console.log('Full catalog covered — checkpoint cleared so the next run does a fresh refresh.');
   }
   console.log('════════════════════════════════════');
+  await finishScrapeSanity(db, { retailer: 'amarelinha', storeId: stores[0].id, runStartedAt, previous: previousCount, skip: DRY_RUN || limitArg() !== undefined });
   if (directClient) await directClient.end();
 }
 

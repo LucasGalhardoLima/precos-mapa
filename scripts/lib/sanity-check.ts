@@ -1,3 +1,5 @@
+import type { ScraperDb } from '../../src/lib/scraper-db';
+
 /**
  * End-of-run sanity check shared by scripts/scrape-*-prices.ts. A scraper can
  * finish "green" with incomplete data (2026-12-09: Tenda lost 4 Congelados
@@ -36,4 +38,27 @@ export function reportScrapeSanity(result: SanityResult): boolean {
   for (const w of result.warnings) console.log(`::warning::${w}`);
   for (const f of result.failures) console.log(`::error::${f}`);
   return result.ok;
+}
+
+// Baseline = store_prices rows the previous run(s) touched in the last 72h (daily cron, so one missed day still counts).
+// 0 rows (first run, long gap) => null => the drop check is skipped.
+export async function previousSkuCount(db: ScraperDb, storeId: string): Promise<number | null> {
+  const n = await db.countStorePricesSince(storeId, new Date(Date.now() - 72 * 3_600_000).toISOString());
+  return n > 0 ? n : null;
+}
+
+/** Counts rows written since `runStartedAt`, reports annotations, sets a non-zero exit code on failure. Skipped for DRY_RUN/--limit runs (their counts are meaningless). */
+export async function finishScrapeSanity(
+  db: ScraperDb,
+  o: { retailer: string; storeId: string; runStartedAt: Date; previous: number | null; incompleteDepartments?: string[]; skip: boolean },
+): Promise<void> {
+  if (o.skip) return;
+  const currentSkuCount = await db.countStorePricesSince(o.storeId, o.runStartedAt.toISOString());
+  const result = checkScrapeSanity({
+    retailer: o.retailer,
+    currentSkuCount,
+    previousSkuCount: o.previous,
+    incompleteDepartments: o.incompleteDepartments ?? [],
+  });
+  if (!reportScrapeSanity(result)) process.exitCode = 1;
 }
