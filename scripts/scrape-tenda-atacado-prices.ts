@@ -75,8 +75,9 @@
 import { createClient } from '@supabase/supabase-js';
 import type { Client } from 'pg';
 import { chromium, type Page } from 'playwright';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import * as remoteCheckpoint from './lib/remote-checkpoint';
 import { connectAsServiceRole, createDirectScraperDb, createRestScraperDb, type ScraperDb } from '../src/lib/scraper-db';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -111,6 +112,16 @@ const BATCH = 10000; // deliberately >> catalog size (~5,300 in-stock observed) 
 
 const CHECKPOINT_FILE = resolve(process.cwd(), 'scripts/.scrape-tenda-checkpoint.json');
 const DISCOVERY_CHECKPOINT_FILE = resolve(process.cwd(), 'scripts/.scrape-tenda-discovery-checkpoint.json');
+// Remote checkpoint keys (table scraper_checkpoints). Max age 12h, tighter than the module's 24h
+// default: the cron fires every 24h and a crashed run's state is written up to ~2h after its
+// start, so a 24h window would let yesterday's prices be resumed by today's run.
+const CHECKPOINT_KEY = 'tenda-atacado:processed';
+const DISCOVERY_CHECKPOINT_KEY = 'tenda-atacado:discovery';
+const CHECKPOINT_OPTS = { localFile: CHECKPOINT_FILE, maxAgeMs: 12 * 3600_000 };
+const DISCOVERY_CHECKPOINT_OPTS = { localFile: DISCOVERY_CHECKPOINT_FILE, maxAgeMs: 12 * 3600_000 };
+// The processed-SKU checkpoint is persisted every N SKUs (and once after the loop), not per SKU:
+// each remote save is a network write of the whole set.
+const CHECKPOINT_SAVE_EVERY = 100;
 // Warmup failure evidence (screenshot + HTML + shipping-options response), uploaded as an
 // Actions artifact on failure. Matches the `scripts/.scrape-*` gitignore pattern.
 const WARMUP_DIAG_DIR = resolve(process.cwd(), 'scripts/.scrape-tenda-diagnostics');
@@ -412,23 +423,20 @@ interface DiscoveryCheckpoint {
  * a re-warmed session is expected to reproduce the same prices for already-completed
  * departments.
  */
-function loadDiscoveryCheckpoint(branchId: string): { completedDeptIds: Set<number>; bySku: Map<string, DiscoveredProduct> } {
-  if (!existsSync(DISCOVERY_CHECKPOINT_FILE)) return { completedDeptIds: new Set(), bySku: new Map() };
-  try {
-    const data = JSON.parse(readFileSync(DISCOVERY_CHECKPOINT_FILE, 'utf-8')) as DiscoveryCheckpoint;
-    if (data.branchId !== branchId) return { completedDeptIds: new Set(), bySku: new Map() };
-    return {
-      completedDeptIds: new Set(data.completedDeptIds),
-      bySku: new Map(data.products.map((p) => [p.sku, p])),
-    };
-  } catch {
+async function loadDiscoveryCheckpoint(branchId: string): Promise<{ completedDeptIds: Set<number>; bySku: Map<string, DiscoveredProduct> }> {
+  const data = await remoteCheckpoint.load<DiscoveryCheckpoint>(DISCOVERY_CHECKPOINT_KEY, DISCOVERY_CHECKPOINT_OPTS);
+  if (!data || data.branchId !== branchId || !Array.isArray(data.completedDeptIds) || !Array.isArray(data.products)) {
     return { completedDeptIds: new Set(), bySku: new Map() };
   }
+  return {
+    completedDeptIds: new Set(data.completedDeptIds),
+    bySku: new Map(data.products.map((p) => [p.sku, p])),
+  };
 }
 
-function saveDiscoveryCheckpoint(branchId: string, completedDeptIds: Set<number>, bySku: Map<string, DiscoveredProduct>): void {
+async function saveDiscoveryCheckpoint(branchId: string, completedDeptIds: Set<number>, bySku: Map<string, DiscoveredProduct>): Promise<void> {
   const checkpoint: DiscoveryCheckpoint = { branchId, completedDeptIds: [...completedDeptIds], products: [...bySku.values()] };
-  writeFileSync(DISCOVERY_CHECKPOINT_FILE, JSON.stringify(checkpoint));
+  await remoteCheckpoint.save(DISCOVERY_CHECKPOINT_KEY, checkpoint, DISCOVERY_CHECKPOINT_OPTS);
 }
 
 /**
@@ -440,7 +448,7 @@ function saveDiscoveryCheckpoint(branchId: string, completedDeptIds: Set<number>
  * are skipped entirely.
  */
 async function discoverCatalog(cartId: string, branchId: string): Promise<Map<string, DiscoveredProduct>> {
-  const { completedDeptIds, bySku } = loadDiscoveryCheckpoint(branchId);
+  const { completedDeptIds, bySku } = await loadDiscoveryCheckpoint(branchId);
   if (bySku.size > 0) {
     console.log(`Resuming from checkpoint: ${completedDeptIds.size} department(s) already done, ${bySku.size} SKUs loaded.`);
   }
@@ -488,7 +496,7 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
         if (consecutiveErrors >= MAX_CONSECUTIVE_API_ERRORS) {
           throw new Error(
             `Aborting discovery: ${MAX_CONSECUTIVE_API_ERRORS} consecutive bad responses from the category API. ` +
-              `Last diagnostic: ${result.diagnostic}. Checkpoint saved through the last completed department (local to this machine; a CI runner's copy is lost when the job ends).`,
+              `Last diagnostic: ${result.diagnostic}. Checkpoint saved through the last completed department (persisted in scraper_checkpoints when Supabase env vars are set, else a local file).`,
           );
         }
         await sleep(DISCOVERY_DELAY_MS);
@@ -503,9 +511,8 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
       await sleep(DISCOVERY_DELAY_MS);
     }
     // The 2026-12-09 failure (Congelados p8-11: HTTP 200, empty body, every later department
-    // fine) was transient, so a second pass after a pause usually recovers the pages. A CI
-    // runner loses its checkpoint when the job ends, so without this those SKUs were simply
-    // missing from the day's snapshot.
+    // fine) was transient, so a second pass after a pause usually recovers the pages. Without
+    // this pass those SKUs were simply missing from the day's snapshot.
     if (failedPages.length > 0) {
       console.warn(`  ${dept.name}: retrying ${failedPages.length} failed page(s) after ${FAILED_PAGE_RETRY_PAUSE_MS / 1000}s pause: ${failedPages.join(', ')}`);
       await sleep(FAILED_PAGE_RETRY_PAUSE_MS);
@@ -526,18 +533,18 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
       // A department with dropped pages is incomplete: marking it done would make a resume
       // skip it forever and silently lose those SKUs (2026-12-08: Carnes p53-54).
       console.warn(`  ${dept.name}: ${failedPages.length} page(s) (${failedPages.join(', ')}) still failing after the retry pass — NOT marked complete, a resume will re-fetch it.`);
-      saveDiscoveryCheckpoint(branchId, completedDeptIds, bySku);
+      await saveDiscoveryCheckpoint(branchId, completedDeptIds, bySku);
       continue;
     }
     completedDeptIds.add(dept.id);
-    saveDiscoveryCheckpoint(branchId, completedDeptIds, bySku);
+    await saveDiscoveryCheckpoint(branchId, completedDeptIds, bySku);
   }
 
   console.log(`\nDiscovery done: ${totalRequests} API requests, ${bySku.size} unique SKUs across ${DEPARTMENTS.length} departments.\n`);
   // Discovery checkpoint exists only to survive a mid-run crash — a clean finish means this
   // snapshot is fully fresh, so clear it. Otherwise every future run would silently skip
   // discovery and keep serving today's prices forever instead of re-scraping.
-  if (existsSync(DISCOVERY_CHECKPOINT_FILE)) unlinkSync(DISCOVERY_CHECKPOINT_FILE);
+  await remoteCheckpoint.clear(DISCOVERY_CHECKPOINT_KEY, DISCOVERY_CHECKPOINT_OPTS);
   return bySku;
 }
 
@@ -545,18 +552,13 @@ interface Checkpoint {
   processedSkus: string[];
 }
 
-function loadCheckpoint(): Set<string> {
-  if (!existsSync(CHECKPOINT_FILE)) return new Set();
-  try {
-    const data = JSON.parse(readFileSync(CHECKPOINT_FILE, 'utf-8')) as Checkpoint;
-    return new Set(data.processedSkus ?? []);
-  } catch {
-    return new Set();
-  }
+async function loadCheckpoint(): Promise<Set<string>> {
+  const data = await remoteCheckpoint.load<Checkpoint>(CHECKPOINT_KEY, CHECKPOINT_OPTS);
+  return new Set(data?.processedSkus ?? []);
 }
 
-function saveCheckpoint(processed: Set<string>): void {
-  writeFileSync(CHECKPOINT_FILE, JSON.stringify({ processedSkus: [...processed] }));
+async function saveCheckpoint(processed: Set<string>): Promise<void> {
+  await remoteCheckpoint.save(CHECKPOINT_KEY, { processedSkus: [...processed] } satisfies Checkpoint, CHECKPOINT_OPTS);
 }
 
 /** --limit=N caps the matching/write step to the first N in-stock products — manual/bridge testing only. Discovery (the ~1,500-request site crawl) is unaffected, see BATCH's own comment. */
@@ -601,7 +603,7 @@ async function main() {
   const outOfStock = discovered.size - inStock.length;
   console.log(`${inStock.length} in-stock-at-Matão (or stock unknown), ${outOfStock} out-of-stock-at-Matão (skipped).`);
 
-  const processed = loadCheckpoint();
+  const processed = await loadCheckpoint();
   const pending = inStock.filter((p) => !processed.has(p.sku)).slice(0, limitArg() ?? BATCH);
   console.log(`${processed.size} already processed in prior runs. Processing ${pending.length} this run (${DRY_RUN ? 'DRY RUN' : 'LIVE — writing to DB'}).\n`);
 
@@ -712,8 +714,9 @@ async function main() {
     }
 
     processed.add(p.sku);
-    saveCheckpoint(processed);
+    if (processed.size % CHECKPOINT_SAVE_EVERY === 0) await saveCheckpoint(processed);
   }
+  await saveCheckpoint(processed);
 
   writeFileSync(REVIEW_FILE, reviewRows.join('\n'));
 
@@ -737,8 +740,8 @@ async function main() {
   // DRY_RUN, which never actually commits anything) makes the next
   // invocation actually re-write those fresh prices instead of skipping
   // every already-seen SKU forever.
-  if (!DRY_RUN && processed.size >= inStock.length && existsSync(CHECKPOINT_FILE)) {
-    unlinkSync(CHECKPOINT_FILE);
+  if (!DRY_RUN && processed.size >= inStock.length) {
+    await remoteCheckpoint.clear(CHECKPOINT_KEY, CHECKPOINT_OPTS);
     console.log('Full catalog covered — checkpoint cleared so the next run does a fresh refresh.');
   }
   console.log('════════════════════════════════════');
