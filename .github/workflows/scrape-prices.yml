@@ -56,14 +56,17 @@ jobs:
           # automatically (each script's own `directUrl ? ... : ...` check),
           # so this is safe to leave set even once the restriction lifts.
           SCRAPER_DATABASE_URL: ${{ secrets.SCRAPER_DATABASE_URL }}
-      - name: Upload warmup diagnostics
-        # Only tenda-atacado writes this dir (screenshot/HTML of the failed warmup).
-        if: failure() && matrix.retailer == 'tenda-atacado'
+      - name: Upload failure diagnostics
+        # Each matrix leg has its own runner, so `scripts/.scrape-*` is only this
+        # retailer's checkpoint/discovery-cache/review files (and, for
+        # tenda-atacado, the warmup screenshot/HTML dir). Name includes the
+        # retailer so legs don't collide (upload-artifact@v4 names are unique per run).
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: tenda-warmup-diagnostics
-          path: scripts/.scrape-tenda-diagnostics/
-          # The dir is a dot-directory (matches the .scrape-* gitignore); v4.4+ skips hidden files by default.
+          name: scrape-failure-${{ matrix.retailer }}
+          path: scripts/.scrape-*
+          # These are dot-files/dirs (the .scrape-* gitignore pattern); v4.4+ skips hidden files by default.
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 14
