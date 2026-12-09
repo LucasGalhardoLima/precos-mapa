@@ -205,10 +205,18 @@ async function fetchCategoryPageWithRetry(url: string, maxAttempts = 3): Promise
       const res = await fetchWithTimeout(url, 20000);
       if (res.ok) {
         let data: TendaCategoryResponse;
+        // Read as text first: res.json() throws away the body, and the 2026-12-08 failure
+        // (HTTP 200 + empty body, ~26 min into the session) couldn't be told apart as
+        // expired cartId vs. throttling/bot-block without status, headers and body length.
+        const rawBody = await res.text().catch(() => '');
         try {
-          data = (await res.json()) as TendaCategoryResponse;
+          data = JSON.parse(rawBody) as TendaCategoryResponse;
         } catch (parseErr) {
-          diagnostic = `HTTP 200 but JSON parse failed: ${parseErr instanceof Error ? parseErr.message : parseErr}`;
+          const h = (n: string) => res.headers.get(n) ?? '-';
+          diagnostic =
+            `HTTP 200 but JSON parse failed: ${parseErr instanceof Error ? parseErr.message : parseErr} ` +
+            `[content-type=${h('content-type')} bodyLen=${rawBody.length} server=${h('server')} cf-ray=${h('cf-ray')} ` +
+            `retry-after=${h('retry-after')} ratelimit-remaining=${h('x-ratelimit-remaining')} body="${rawBody.slice(0, 200).replace(/\s+/g, ' ')}"]`;
           if (attempt < maxAttempts) await sleep(800 * attempt);
           continue;
         }
@@ -437,6 +445,7 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
   }
   let consecutiveErrors = 0;
   let totalRequests = 0;
+  const sessionStartedAt = Date.now(); // cartId age at failure: tells expiry apart from throttling
 
   for (const dept of DEPARTMENTS) {
     if (completedDeptIds.has(dept.id)) {
@@ -445,6 +454,7 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
     }
     let totalPages = 1;
     let deptNew = 0;
+    let deptFailedPages = 0;
     for (let pageNum = 1; pageNum <= totalPages && pageNum <= MAX_PAGES_PER_DEPARTMENT; pageNum++) {
       const url = buildCategoryUrl(dept.id, dept.link, pageNum, cartId);
       const result = await fetchCategoryPageWithRetry(url);
@@ -452,11 +462,13 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
 
       if (!result.ok || !result.data) {
         consecutiveErrors++;
-        console.warn(`  [${dept.name} p${pageNum}] bad response (${consecutiveErrors}/${MAX_CONSECUTIVE_API_ERRORS} consecutive errors): ${result.diagnostic}`);
+        deptFailedPages++;
+        const ageMin = Math.round((Date.now() - sessionStartedAt) / 60000);
+        console.warn(`  [${dept.name} p${pageNum}] bad response (${consecutiveErrors}/${MAX_CONSECUTIVE_API_ERRORS} consecutive errors, cartId session age ${ageMin}min): ${result.diagnostic}`);
         if (consecutiveErrors >= MAX_CONSECUTIVE_API_ERRORS) {
           throw new Error(
             `Aborting discovery: ${MAX_CONSECUTIVE_API_ERRORS} consecutive bad responses from the category API. ` +
-              `Last diagnostic: ${result.diagnostic}. Checkpoint saved through the last completed department — re-run to resume.`,
+              `Last diagnostic: ${result.diagnostic}. Checkpoint saved through the last completed department (local to this machine; a CI runner's copy is lost when the job ends).`,
           );
         }
         await sleep(DISCOVERY_DELAY_MS);
@@ -487,6 +499,13 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
       await sleep(DISCOVERY_DELAY_MS);
     }
     console.log(`  ${dept.name} (id=${dept.id}): ${totalPages} pages, ${deptNew} new unique SKUs (running total: ${bySku.size})`);
+    if (deptFailedPages > 0) {
+      // A department with dropped pages is incomplete: marking it done would make a resume
+      // skip it forever and silently lose those SKUs (2026-12-08: Carnes p53-54).
+      console.warn(`  ${dept.name}: ${deptFailedPages} page(s) failed after retries — NOT marked complete, a resume will re-fetch it.`);
+      saveDiscoveryCheckpoint(branchId, completedDeptIds, bySku);
+      continue;
+    }
     completedDeptIds.add(dept.id);
     saveDiscoveryCheckpoint(branchId, completedDeptIds, bySku);
   }
