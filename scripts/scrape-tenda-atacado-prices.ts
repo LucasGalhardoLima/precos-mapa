@@ -88,6 +88,7 @@ const API_STORE_BASE = 'https://api.tendaatacado.com.br/api/public/store';
 const USER_AGENT = 'Mozilla/5.0 (compatible; PoupBot/1.0; +lima.galhardo@gmail.com)';
 const CEP_MATAO = '15990-005'; // resolves to the Matão "Clique & Retire" pickup store
 
+const FAILED_PAGE_RETRY_PAUSE_MS = 30_000; // before re-fetching a department's failed pages (transient empty-200s)
 const DISCOVERY_DELAY_MS = 300; // between category-listing page requests (lightweight JSON)
 const MAX_PAGES_PER_DEPARTMENT = 500; // safety cap — largest dept observed live was 386 pages
 const MAX_CONSECUTIVE_API_ERRORS = 5; // abort discovery early if the cartId looks expired/invalid
@@ -454,31 +455,9 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
     }
     let totalPages = 1;
     let deptNew = 0;
-    let deptFailedPages = 0;
-    for (let pageNum = 1; pageNum <= totalPages && pageNum <= MAX_PAGES_PER_DEPARTMENT; pageNum++) {
-      const url = buildCategoryUrl(dept.id, dept.link, pageNum, cartId);
-      const result = await fetchCategoryPageWithRetry(url);
-      totalRequests++;
-
-      if (!result.ok || !result.data) {
-        consecutiveErrors++;
-        deptFailedPages++;
-        const ageMin = Math.round((Date.now() - sessionStartedAt) / 60000);
-        console.warn(`  [${dept.name} p${pageNum}] bad response (${consecutiveErrors}/${MAX_CONSECUTIVE_API_ERRORS} consecutive errors, cartId session age ${ageMin}min): ${result.diagnostic}`);
-        if (consecutiveErrors >= MAX_CONSECUTIVE_API_ERRORS) {
-          throw new Error(
-            `Aborting discovery: ${MAX_CONSECUTIVE_API_ERRORS} consecutive bad responses from the category API. ` +
-              `Last diagnostic: ${result.diagnostic}. Checkpoint saved through the last completed department (local to this machine; a CI runner's copy is lost when the job ends).`,
-          );
-        }
-        await sleep(DISCOVERY_DELAY_MS);
-        continue;
-      }
-      consecutiveErrors = 0;
-      const data = result.data;
-      totalPages = Math.min(data.total_pages || 1, MAX_PAGES_PER_DEPARTMENT);
-
-      for (const p of data.products) {
+    const failedPages: number[] = [];
+    const ingest = (products: TendaCategoryResponse['products']) => {
+      for (const p of products) {
         if (bySku.has(p.sku)) continue;
         const mataoInventory = p.inventory?.find((i) => i.branchId === branchId);
         bySku.set(p.sku, {
@@ -495,14 +474,58 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
         });
         deptNew++;
       }
+    };
+    for (let pageNum = 1; pageNum <= totalPages && pageNum <= MAX_PAGES_PER_DEPARTMENT; pageNum++) {
+      const url = buildCategoryUrl(dept.id, dept.link, pageNum, cartId);
+      const result = await fetchCategoryPageWithRetry(url);
+      totalRequests++;
+
+      if (!result.ok || !result.data) {
+        consecutiveErrors++;
+        failedPages.push(pageNum);
+        const ageMin = Math.round((Date.now() - sessionStartedAt) / 60000);
+        console.warn(`  [${dept.name} p${pageNum}] bad response (${consecutiveErrors}/${MAX_CONSECUTIVE_API_ERRORS} consecutive errors, cartId session age ${ageMin}min): ${result.diagnostic}`);
+        if (consecutiveErrors >= MAX_CONSECUTIVE_API_ERRORS) {
+          throw new Error(
+            `Aborting discovery: ${MAX_CONSECUTIVE_API_ERRORS} consecutive bad responses from the category API. ` +
+              `Last diagnostic: ${result.diagnostic}. Checkpoint saved through the last completed department (local to this machine; a CI runner's copy is lost when the job ends).`,
+          );
+        }
+        await sleep(DISCOVERY_DELAY_MS);
+        continue;
+      }
+      consecutiveErrors = 0;
+      const data = result.data;
+      totalPages = Math.min(data.total_pages || 1, MAX_PAGES_PER_DEPARTMENT);
+
+      ingest(data.products);
 
       await sleep(DISCOVERY_DELAY_MS);
     }
+    // The 2026-12-09 failure (Congelados p8-11: HTTP 200, empty body, every later department
+    // fine) was transient, so a second pass after a pause usually recovers the pages. A CI
+    // runner loses its checkpoint when the job ends, so without this those SKUs were simply
+    // missing from the day's snapshot.
+    if (failedPages.length > 0) {
+      console.warn(`  ${dept.name}: retrying ${failedPages.length} failed page(s) after ${FAILED_PAGE_RETRY_PAUSE_MS / 1000}s pause: ${failedPages.join(', ')}`);
+      await sleep(FAILED_PAGE_RETRY_PAUSE_MS);
+      for (const pageNum of [...failedPages]) {
+        const result = await fetchCategoryPageWithRetry(buildCategoryUrl(dept.id, dept.link, pageNum, cartId));
+        totalRequests++;
+        if (result.ok && result.data) {
+          ingest(result.data.products);
+          failedPages.splice(failedPages.indexOf(pageNum), 1);
+        } else {
+          console.warn(`  [${dept.name} p${pageNum}] still failing on retry pass: ${result.diagnostic}`);
+        }
+        await sleep(DISCOVERY_DELAY_MS);
+      }
+    }
     console.log(`  ${dept.name} (id=${dept.id}): ${totalPages} pages, ${deptNew} new unique SKUs (running total: ${bySku.size})`);
-    if (deptFailedPages > 0) {
+    if (failedPages.length > 0) {
       // A department with dropped pages is incomplete: marking it done would make a resume
       // skip it forever and silently lose those SKUs (2026-12-08: Carnes p53-54).
-      console.warn(`  ${dept.name}: ${deptFailedPages} page(s) failed after retries — NOT marked complete, a resume will re-fetch it.`);
+      console.warn(`  ${dept.name}: ${failedPages.length} page(s) (${failedPages.join(', ')}) still failing after the retry pass — NOT marked complete, a resume will re-fetch it.`);
       saveDiscoveryCheckpoint(branchId, completedDeptIds, bySku);
       continue;
     }
