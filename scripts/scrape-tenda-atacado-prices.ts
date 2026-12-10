@@ -85,6 +85,7 @@ import {
   type DiscoveredProduct,
   type TendaCategoryResponse,
 } from './lib/tenda-parse';
+import { fetchWithTimeout as sharedFetchWithTimeout, sleep } from './lib/http';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -148,18 +149,8 @@ const DEPARTMENTS: { id: number; link: string; name: string }[] = [
   { id: 14, link: 'pet-shop', name: 'Pet Shop' },
 ];
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-async function fetchWithTimeout(url: string, timeoutMs = 20000): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' }, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
+function fetchWithTimeout(url: string, timeoutMs = 20000): Promise<Response> {
+  return sharedFetchWithTimeout(url, { 'User-Agent': USER_AGENT, Accept: 'application/json' }, timeoutMs);
 }
 
 interface FetchAttemptResult {
