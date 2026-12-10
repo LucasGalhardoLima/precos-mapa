@@ -78,6 +78,7 @@ import { chromium, type Page } from 'playwright';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { connectAsServiceRole, createDirectScraperDb, createRestScraperDb, type ScraperDb } from '../src/lib/scraper-db';
+import { finishScrapeSanity, previousSkuCount } from './lib/sanity-check';
 import {
   buildCategoryUrl,
   ingestProducts,
@@ -360,6 +361,9 @@ function saveDiscoveryCheckpoint(branchId: string, completedDeptIds: Set<number>
  * loadDiscoveryCheckpoint) — departments already completed in a prior run
  * are skipped entirely.
  */
+/** Departments that still had failing pages after the retry pass — read by the end-of-run sanity check. */
+const incompleteDepartments: string[] = [];
+
 async function discoverCatalog(cartId: string, branchId: string): Promise<Map<string, DiscoveredProduct>> {
   const { completedDeptIds, bySku } = loadDiscoveryCheckpoint(branchId);
   if (bySku.size > 0) {
@@ -431,6 +435,7 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
       // A department with dropped pages is incomplete: marking it done would make a resume
       // skip it forever and silently lose those SKUs (2026-12-08: Carnes p53-54).
       console.warn(`  ${dept.name}: ${failedPages.length} page(s) (${failedPages.join(', ')}) still failing after the retry pass — NOT marked complete, a resume will re-fetch it.`);
+      incompleteDepartments.push(dept.name);
       saveDiscoveryCheckpoint(branchId, completedDeptIds, bySku);
       continue;
     }
@@ -494,6 +499,8 @@ async function main() {
     process.exit(1);
   }
   console.log(`Store: ${store.name} (${store.id})`);
+  const runStartedAt = new Date();
+  const previousCount = await previousSkuCount(db, store.id);
 
   console.log('\nWarming up Matão session (completing real Clique & Retire flow via Playwright)...');
   const { cartId, branchId } = await warmupMatao();
@@ -647,6 +654,7 @@ async function main() {
     console.log('Full catalog covered — checkpoint cleared so the next run does a fresh refresh.');
   }
   console.log('════════════════════════════════════');
+  await finishScrapeSanity(db, { retailer: 'tenda-atacado', storeId: store.id, runStartedAt, previous: previousCount, incompleteDepartments, skip: DRY_RUN || limitArg() !== undefined });
   if (directClient) await directClient.end();
 }
 
