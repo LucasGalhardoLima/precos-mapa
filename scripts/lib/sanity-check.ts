@@ -60,5 +60,7 @@ export async function finishScrapeSanity(
     previousSkuCount: o.previous,
     incompleteDepartments: o.incompleteDepartments ?? [],
   });
+  // Always printed: a silent pass is indistinguishable from "the check never ran" when reading the log.
+  console.log(`sanity: ${o.retailer} wrote ${currentSkuCount} rows, baseline ${o.previous ?? 'none (drop check skipped)'}, ${result.warnings.length} warning(s), ${result.failures.length} failure(s)`);
   if (!reportScrapeSanity(result)) process.exitCode = 1;
 }
