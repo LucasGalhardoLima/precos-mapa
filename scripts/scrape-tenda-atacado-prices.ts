@@ -78,6 +78,13 @@ import { chromium, type Page } from 'playwright';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { connectAsServiceRole, createDirectScraperDb, createRestScraperDb, type ScraperDb } from '../src/lib/scraper-db';
+import {
+  buildCategoryUrl,
+  ingestProducts,
+  isValidEan13,
+  type DiscoveredProduct,
+  type TendaCategoryResponse,
+} from './lib/tenda-parse';
 import { fetchWithTimeout as sharedFetchWithTimeout, sleep } from './lib/http';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -85,7 +92,6 @@ const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 
 const STORE_NAME_PATTERN = '%tenda atacado%';
 const HOME_URL = 'https://www.tendaatacado.com.br/';
-const API_STORE_BASE = 'https://api.tendaatacado.com.br/api/public/store';
 const USER_AGENT = 'Mozilla/5.0 (compatible; PoupBot/1.0; +lima.galhardo@gmail.com)';
 const CEP_MATAO = '15990-005'; // resolves to the Matão "Clique & Retire" pickup store
 
@@ -142,30 +148,6 @@ const DEPARTMENTS: { id: number; link: string; name: string }[] = [
   { id: 2, link: 'bazar', name: 'Bazar' },
   { id: 14, link: 'pet-shop', name: 'Pet Shop' },
 ];
-
-// Maps each department to our internal categories.id taxonomy (12 rows —
-// see the `categories` table). "Marca própria" is a cross-cutting private-
-// label collection (spans Mercearia/Limpeza/etc. per the DEPARTMENTS
-// comment above) with no single correct category, so it falls to
-// cat_outros rather than guessing.
-const DEPARTMENT_TO_CATEGORY: Record<string, string> = {
-  'Marca própria': 'cat_outros',
-  'Food Service': 'cat_alimentos',
-  'Fit e Saudável': 'cat_alimentos',
-  Bebidas: 'cat_bebidas',
-  Mercearia: 'cat_alimentos',
-  Congelados: 'cat_congelados',
-  'Frios e Laticínios': 'cat_laticinios',
-  'Carnes, Aves e Peixes': 'cat_carnes',
-  Limpeza: 'cat_limpeza',
-  'Higiene e Perfumaria': 'cat_higiene',
-  Bebê: 'cat_bebes',
-  Bomboniere: 'cat_alimentos',
-  'Pães e Bolos': 'cat_padaria',
-  Hortifrúti: 'cat_hortifruti',
-  Bazar: 'cat_outros',
-  'Pet Shop': 'cat_pet',
-};
 
 function fetchWithTimeout(url: string, timeoutMs = 20000): Promise<Response> {
   return sharedFetchWithTimeout(url, { 'User-Agent': USER_AGENT, Accept: 'application/json' }, timeoutMs);
@@ -229,54 +211,6 @@ async function fetchCategoryPageWithRetry(url: string, maxAttempts = 3): Promise
     if (attempt < maxAttempts) await sleep(800 * attempt);
   }
   return { ok: false, data: null, diagnostic };
-}
-
-/** Standard EAN-13 check-digit validation (odd positions weight 1, even weight 3). */
-function isValidEan13(code: string | null | undefined): code is string {
-  if (!code || !/^\d{13}$/.test(code)) return false;
-  const digits = code.split('').map(Number);
-  let sum = 0;
-  for (let i = 0; i < 12; i++) sum += digits[i] * (i % 2 === 0 ? 1 : 3);
-  const checkDigit = (10 - (sum % 10)) % 10;
-  return checkDigit === digits[12];
-}
-
-interface TendaInventoryEntry {
-  branchId: string;
-  totalAvailable: number;
-}
-
-interface TendaApiProduct {
-  sku: string;
-  barcode: string | null;
-  name: string;
-  url: string;
-  price: number;
-  brand: string | null;
-  availability: string | null;
-  inventory?: TendaInventoryEntry[];
-  thumbnail?: string | null;
-}
-
-interface TendaCategoryResponse {
-  current_page: number;
-  total_pages: number;
-  total_products: number;
-  products: TendaApiProduct[];
-  error?: string;
-}
-
-interface DiscoveredProduct {
-  sku: string;
-  barcode: string | null;
-  name: string;
-  brand: string | null;
-  url: string;
-  price: number;
-  availability: string | null;
-  mataoStock: number | null; // null = branch not found in inventory[] (unknown, not excluded)
-  categoryId: string; // our internal categories.id, from the department this SKU was first seen under
-  thumbnail: string | null;
 }
 
 /**
@@ -383,10 +317,6 @@ async function warmupMatao(maxAttempts = 4): Promise<{ cartId: string; branchId:
   }
 }
 
-function buildCategoryUrl(deptId: number, link: string, page: number, cartId: string): string {
-  return `${API_STORE_BASE}/category/${deptId}/products?query[link]=${encodeURIComponent(link)}&page=${page}&order=relevance&save=false&filters=false&cartId=${encodeURIComponent(cartId)}`;
-}
-
 interface DiscoveryCheckpoint {
   branchId: string;
   completedDeptIds: number[];
@@ -448,23 +378,7 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
     let deptNew = 0;
     const failedPages: number[] = [];
     const ingest = (products: TendaCategoryResponse['products']) => {
-      for (const p of products) {
-        if (bySku.has(p.sku)) continue;
-        const mataoInventory = p.inventory?.find((i) => i.branchId === branchId);
-        bySku.set(p.sku, {
-          sku: p.sku,
-          barcode: p.barcode ?? null,
-          name: p.name,
-          brand: p.brand ?? null,
-          url: p.url,
-          price: p.price,
-          availability: p.availability ?? null,
-          mataoStock: mataoInventory ? mataoInventory.totalAvailable : null,
-          categoryId: DEPARTMENT_TO_CATEGORY[dept.name] ?? 'cat_alimentos',
-          thumbnail: p.thumbnail ?? null,
-        });
-        deptNew++;
-      }
+      deptNew += ingestProducts(products, bySku, branchId, dept.name);
     };
     for (let pageNum = 1; pageNum <= totalPages && pageNum <= MAX_PAGES_PER_DEPARTMENT; pageNum++) {
       const url = buildCategoryUrl(dept.id, dept.link, pageNum, cartId);
