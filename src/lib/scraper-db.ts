@@ -101,6 +101,8 @@ export interface ScraperDb {
    */
   setCategoryL2FromTree(productId: string, slug: string, opts?: { force?: boolean }): Promise<void>;
   upsertStorePrice(row: StorePriceRow): Promise<void>;
+  /** store_prices rows for the store touched at/after `sinceIso` — the end-of-run sanity check's SKU count (scripts/lib/sanity-check.ts). */
+  countStorePricesSince(storeId: string, sinceIso: string): Promise<number>;
   syncCrawlerPromotion(input: SyncCrawlerPromotionInput): Promise<void>;
 }
 
@@ -157,6 +159,16 @@ export function createRestScraperDb(supabase: SupabaseClient): ScraperDb {
         { onConflict: 'product_id,store_id' },
       );
       if (error) console.warn(`  [store_prices upsert failed] ${row.productId}/${row.storeId}: ${error.message}`);
+    },
+
+    async countStorePricesSince(storeId, sinceIso) {
+      const { count, error } = await supabase
+        .from('store_prices')
+        .select('product_id', { count: 'exact', head: true })
+        .eq('store_id', storeId)
+        .gte('updated_at', sinceIso);
+      if (error) throw new Error(`countStorePricesSince: ${error.message}`);
+      return count ?? 0;
     },
 
     syncCrawlerPromotion: (input) => syncCrawlerPromotionRest(supabase, input),
@@ -314,6 +326,11 @@ export function createDirectScraperDb(client: Client): ScraperDb {
       } catch (err) {
         console.warn(`  [store_prices upsert failed] ${row.productId}/${row.storeId}: ${err instanceof Error ? err.message : err}`);
       }
+    },
+
+    async countStorePricesSince(storeId, sinceIso) {
+      const { rows } = await client.query<{ n: string }>('select count(*)::text as n from store_prices where store_id = $1 and updated_at >= $2', [storeId, sinceIso]);
+      return Number(rows[0].n);
     },
 
     async syncCrawlerPromotion(input) {

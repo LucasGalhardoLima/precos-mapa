@@ -75,6 +75,8 @@ import type { Client } from 'pg';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { connectAsServiceRole, createDirectScraperDb, createRestScraperDb, type ScraperDb } from '../src/lib/scraper-db';
+import { finishScrapeSanity, previousSkuCount } from './lib/sanity-check';
+import { fetchWithTimeout as sharedFetchWithTimeout, sleep } from './lib/http';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -131,21 +133,8 @@ const CATEGORY_TO_INTERNAL: Record<string, string> = {
 // Set to false only after reviewing a sample run's output.
 const DRY_RUN = false;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-async function fetchWithTimeout(url: string, cookie: string, timeoutMs = 20000): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, {
-      headers: { 'User-Agent': USER_AGENT, Cookie: cookie },
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+function fetchWithTimeout(url: string, cookie: string, timeoutMs = 20000): Promise<Response> {
+  return sharedFetchWithTimeout(url, { 'User-Agent': USER_AGENT, Cookie: cookie }, timeoutMs);
 }
 
 /**
@@ -340,6 +329,8 @@ async function main() {
   }
   console.log(`Stores (all get the same scraped price — see file header point 3):`);
   for (const s of stores) console.log(`  ${s.name} (${s.id})`);
+  const runStartedAt = new Date();
+  const previousCount = await previousSkuCount(db, stores[0].id);
   console.log('');
 
   const cookie = await getMataoSessionCookie();
@@ -518,6 +509,7 @@ async function main() {
     console.log('Full catalog covered — checkpoint cleared so the next run does a fresh refresh.');
   }
   console.log('════════════════════════════════════');
+  await finishScrapeSanity(db, { retailer: 'amarelinha', storeId: stores[0].id, runStartedAt, previous: previousCount, skip: DRY_RUN || limitArg() !== undefined });
   if (directClient) await directClient.end();
 }
 

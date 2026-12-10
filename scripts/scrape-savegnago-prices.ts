@@ -108,6 +108,7 @@ import {
 import { refineCategoryL2 } from '../src/lib/category-refinement';
 import { loadLeafCategoryMap, resolveCategoryL2 } from '../src/lib/savegnago-leaf-category';
 import { connectAsServiceRole, createDirectScraperDb, createRestScraperDb, type ScraperDb } from '../src/lib/scraper-db';
+import { finishScrapeSanity, previousSkuCount } from './lib/sanity-check';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -242,6 +243,8 @@ async function main() {
     process.exit(1);
   }
   console.log(`Store: ${store.name} (${store.id})`);
+  const runStartedAt = new Date();
+  const previousCount = await previousSkuCount(db, store.id);
 
   console.log(`Resolving VTEX seller id for CEP ${MATAO_POSTAL_CODE}...`);
   const sellerId = await resolveSellerId(MATAO_POSTAL_CODE);
@@ -467,6 +470,7 @@ async function main() {
     console.log('All categories covered — checkpoint cleared so the next run does a fresh refresh.');
   }
   console.log('════════════════════════════════════');
+  await finishScrapeSanity(db, { retailer: 'savegnago', storeId: store.id, runStartedAt, previous: previousCount, skip: DRY_RUN || limitArg() !== undefined });
   if (directClient) await directClient.end();
 }
 
