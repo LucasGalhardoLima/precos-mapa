@@ -24,6 +24,9 @@ export const MAX_RESULTS_PER_CATEGORY = 2500; // VTEX search backend cap (task b
 // Matão store's registered CEP (stores.id = 'd5912ae4-2aa3-44e6-bcf6-9d6503c57bfe',
 // "R. São Lourenço, 1170 - Centro, Matão - SP, 15990-005"), digits only.
 export const MATAO_POSTAL_CODE = '15990005';
+// The regions API lists every seller serving the CEP, including the Campinas
+// distribution one (seen first from 2026-12-11) — the Matão store must be picked by name.
+export const MATAO_SELLER_PATTERN = /matao/i;
 
 export const CATEGORY_CACHE_FILE = resolve(process.cwd(), 'scripts/.scrape-savegnago-categories.json');
 
@@ -91,13 +94,15 @@ export function buildVtexSegmentCookie(sellerId: string): string {
   return Buffer.from(JSON.stringify(fields)).toString('base64');
 }
 
-export async function resolveSellerId(postalCode: string): Promise<string> {
+export async function resolveSellerId(postalCode: string, sellerPattern: RegExp = MATAO_SELLER_PATTERN): Promise<string> {
   const url = `${BASE}/api/checkout/pub/regions?country=BRA&postalCode=${postalCode}&sc=1`;
   const res = await fetchWithRetry(url, { 'User-Agent': USER_AGENT });
   if (!res.ok) throw new Error(`regions lookup failed: HTTP ${res.status}`);
   const body = (await res.json()) as Array<{ id: string; sellers?: Array<{ id: string }> }>;
-  const sellerId = body?.[0]?.sellers?.[0]?.id;
-  if (!sellerId) throw new Error(`regions response had no seller id: ${JSON.stringify(body)}`);
+  const sellers = (body?.[0]?.sellers ?? []).map((s) => s.id);
+  if (sellers.length === 0) throw new Error(`regions response had no seller id: ${JSON.stringify(body)}`);
+  const sellerId = sellers.length === 1 ? sellers[0] : sellers.find((id) => sellerPattern.test(id));
+  if (!sellerId) throw new Error(`no seller matching ${sellerPattern} among: ${sellers.join(', ')}`);
   return sellerId;
 }
 
