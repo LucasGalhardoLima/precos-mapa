@@ -2,12 +2,15 @@ import { useEffect } from 'react';
 import { Stack, useRouter, type ErrorBoundaryProps } from 'expo-router';
 import { useFonts } from 'expo-font';
 import { Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold, Manrope_800ExtraBold } from '@expo-google-fonts/manrope';
-import { ActivityIndicator, View, Text, StyleSheet } from 'react-native';
+import * as SplashScreen from 'expo-splash-screen';
+import { View, Text, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors, fontFamily, typography, spacing } from '../constants/tokens';
 import { FilledButton } from '../components/filled-button';
 import { TextLink } from '../components/text-link';
 import { clearInheritedLoginOnce } from '../lib/inherited-session';
+
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 export default function RootLayout() {
   // First launch of this build: drop a login inherited from the old app (see lib/inherited-session.ts).
@@ -22,12 +25,14 @@ export default function RootLayout() {
     Manrope_800ExtraBold,
   });
 
+  // Keep the native splash (wordmark on the app background) up until Manrope
+  // is ready, instead of splash → spinner → Raiz.
+  useEffect(() => {
+    if (fontsLoaded) SplashScreen.hideAsync().catch(() => {});
+  }, [fontsLoaded]);
+
   if (!fontsLoaded) {
-    return (
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background }}>
-        <ActivityIndicator color={colors.brand} />
-      </View>
-    );
+    return <View style={{ flex: 1, backgroundColor: colors.background }} />;
   }
 
   return <Stack screenOptions={{ headerShown: false }} />;
