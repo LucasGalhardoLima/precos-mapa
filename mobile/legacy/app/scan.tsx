@@ -102,10 +102,9 @@ export default function ScanScreen() {
   // Mode A user flow in specs/015-price-scanner/plan.md. Creating a new
   // product from a bare barcode scan is a DISABLED FUTURE FEATURE — see
   // plan.md's "Open decisions" #5 for why (no name to create a row with,
-  // and live per-scan Cosmos lookups would compete with the seeder's paid
-  // quota) and the free Open Food Facts option earmarked for when this gets
+  // and a live per-scan external lookup would burn a paid quota) and the free Open Food Facts option earmarked for when this gets
   // picked up. An unrecognized EAN just shows "sem correspondência" until
-  // the catalog catches up via the seeder script.
+  // the catalog catches up.
   useEffect(() => {
     if (!scannedEan) {
       setProduct(null);
