@@ -86,6 +86,10 @@ export function Sheet({ visible, onClose, onClosed, keyboardAware = false, style
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
+  // Função própria, não `Keyboard.dismiss` solto: o Worklets serializa o método
+  // junto com o objeto KeyboardImpl e derruba a folha ("Cannot copy value of type").
+  const dismissKeyboard = () => Keyboard.dismiss();
+
   const closeFromDrag = (instant: boolean) => {
     closedByDrag.current = true;
     onClose();
@@ -96,7 +100,7 @@ export function Sheet({ visible, onClose, onClosed, keyboardAware = false, style
     .activeOffsetY([-8, 8])
     .onStart(() => {
       dragStart.value = translateY.value;
-      runOnJS(Keyboard.dismiss)();
+      runOnJS(dismissKeyboard)();
     })
     .onUpdate((e) => {
       // Só para baixo, 1:1 com o dedo.
