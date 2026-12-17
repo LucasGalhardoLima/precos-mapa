@@ -21,7 +21,7 @@ const ok = { data: [ROW], error: null };
 // Debounce is not involved; only the retry delay, so advance past it.
 async function run(call: jest.Mock, isCancelled?: () => boolean) {
   const p = runSearch(call, isCancelled ? { isCancelled } : undefined);
-  await jest.advanceTimersByTimeAsync(2000);
+  await jest.advanceTimersByTimeAsync(5000);
   return p;
 }
 
@@ -37,10 +37,20 @@ describe('runSearch — transient RPC failure', () => {
     expect(out.results).toHaveLength(1);
   });
 
-  it('surfaces the error only after the retry also fails (exactly 2 calls)', async () => {
+  // Medido em 2026-12-17: a RPC fria devolveu HTTP 500 em 4 s e a chamada
+  // seguinte, 200 em 2 s. Duas falhas seguidas ainda são o banco aquecendo.
+  it('survives two failures in a row: the third attempt succeeds with no error', async () => {
+    const call = jest.fn().mockResolvedValueOnce(netErr).mockResolvedValueOnce(netErr).mockResolvedValueOnce(ok);
+    const out = await run(call);
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(out.error).toBeNull();
+    expect(out.results).toHaveLength(1);
+  });
+
+  it('surfaces the error only after all retries also fail (exactly 3 calls)', async () => {
     const call = jest.fn().mockResolvedValue(netErr);
     const out = await run(call);
-    expect(call).toHaveBeenCalledTimes(2);
+    expect(call).toHaveBeenCalledTimes(3);
     expect(out.error).not.toBeNull();
   });
 

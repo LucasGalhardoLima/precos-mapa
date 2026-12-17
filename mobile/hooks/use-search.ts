@@ -92,11 +92,14 @@ interface UseSearchParams {
 
 export type SearchOutcome = { results: SearchResult[]; error: null } | { results: []; error: Error };
 
-const RETRY_DELAY_MS = 400;
+// Duas repetições silenciosas (400 ms, depois 1,2 s). Medido em 2026-12-17: a RPC
+// fria devolveu HTTP 500 em ~4 s e a chamada seguinte, 200 em ~2 s; uma só
+// repetição ainda mostrava "Sem conexão" com a rede boa.
+const RETRY_DELAYS_MS = [400, 1200];
 
 // Never throws. A failed attempt (dropped request, 5xx, statement timeout, or a
-// rejected promise) is retried once after a short pause, silently: "Sem conexão"
-// only appears if the second attempt fails too. Before this, one transient blip
+// rejected promise) is retried twice after short pauses, silently: "Sem conexão"
+// only appears if every attempt fails. Before this, one transient blip
 // showed the offline state with the network fine, and a rejection left the
 // screen on "searching" forever. All errors are retried alike — the RPC is a
 // read-only, idempotent search, so a retry is harmless even for a real 4xx.
@@ -116,11 +119,14 @@ export async function runSearch(
     }
   };
 
-  const first = await attempt();
-  if (!first.error || opts.isCancelled?.()) return first;
-  await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
-  if (opts.isCancelled?.()) return first;
-  return attempt();
+  let last = await attempt();
+  for (const delay of RETRY_DELAYS_MS) {
+    if (!last.error || opts.isCancelled?.()) return last;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    if (opts.isCancelled?.()) return last;
+    last = await attempt();
+  }
+  return last;
 }
 
 // Powers Resultado (esboços 5a–5c) via search_products_with_prices. 200ms
