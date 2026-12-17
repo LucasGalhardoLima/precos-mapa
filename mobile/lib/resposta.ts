@@ -113,6 +113,11 @@ export interface RespostaView {
   // Uma linha por rede (até 4, sempre — só existem 4). A tela decide se
   // mostra "ver todos os mercados" com base em whereHasMore.
   whereRows: WhereRow[];
+  // Rede do "você está aqui" quando ela NÃO tem preço de hoje deste produto
+  // (Lucas, 2026-12-17: "aqui" é sobre o local, não sobre o produto). A tela
+  // mostra uma linha cinza "sem preço hoje" com "trocar ›". Null quando ela
+  // tem linha no ONDE, ou sem localização.
+  hereAbsent: string | null;
   whereHasMore: boolean; // alguma rede defasada (fora do ONDE) — "ver todos os mercados"
   branchRows: BranchRow[]; // todas as filiais, sem filtro — só a expansão de "ver todos os mercados" usa isto
   staleStores: StaleStore[]; // uma AmberBanner por rede totalmente defasada, só quando mode !== 'no-price'
@@ -376,7 +381,7 @@ export function buildRespostaView(
   // The "aqui" chain, already resolved by resolveHereStore (lib/ajustes) over
   // ALL active stores — the same one Ajustes shows. Deliberately NOT derived
   // from `rawRows`: a chain with no price for this product can still be the
-  // closest, and then there is no "aqui" row (doc decisão 5, "sem 'aqui'").
+  // closest — it then comes back as `hereAbsent`, not as a priced row.
   hereChain: string | null = null,
 ): RespostaView {
   const withDays: DatedRow[] = rawRows.map((r) => ({ ...r, days: daysAgo(r.last_price_date, now) }));
@@ -405,6 +410,7 @@ export function buildRespostaView(
       pricePerUnit: null,
       comparison: null,
       whereRows: [],
+      hereAbsent: null,
       whereHasMore: branchRows.length > 0,
       branchRows,
       staleStores: [],
@@ -463,6 +469,7 @@ export function buildRespostaView(
     pricePerUnit: mode === 'comparison' ? pricePerUnit(winner.price, product) : null,
     comparison,
     whereRows,
+    hereAbsent: hereChain && !freshChains.some((c) => c.chainLabel === hereChain) ? hereChain : null,
     // Only 4 chains ever exist, so freshChains.length > 4 can't happen in
     // practice — kept as a defensive OR rather than assumed dead.
     whereHasMore: mode === 'comparison' && (staleChains.length > 0 || freshChains.length > 4),

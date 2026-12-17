@@ -323,6 +323,19 @@ export default function ProductScreen() {
                     onSwap={() => setPickerVisible(true)}
                   />
                 ))}
+            {view.hereAbsent ? (
+              <StoreRow
+                key={`absent-${view.hereAbsent}`}
+                storeName={view.hereAbsent}
+                distanceKm={nearbyStores.find((st) => st.chainLabel === view.hereAbsent)?.distanceKm ?? null}
+                price={null}
+                isWinner={false}
+                isHere
+                absent
+                freshnessLabel={null}
+                onSwap={() => setPickerVisible(true)}
+              />
+            ) : null}
             {!expanded && view.whereHasMore ? <TextLink label="ver todos os mercados" onPress={() => setExpanded(true)} /> : null}
             {/* 7c: "acompanhar este item ›" fades out in 150 ms, then the two new
                 lines fade in (200 ms); only after a save, never on load. */}

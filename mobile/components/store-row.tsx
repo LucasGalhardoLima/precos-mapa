@@ -9,7 +9,7 @@ import { appear } from './motion-presets';
 interface StoreRowProps {
   storeName: string;
   distanceKm: number | null;
-  price: number;
+  price: number | null; // null = o mercado de "aqui" sem preço deste produto (absent)
   isWinner: boolean;
   isHere: boolean;
   freshnessLabel: string | null; // "há N dias" or null (last round)
@@ -21,6 +21,9 @@ interface StoreRowProps {
   // Troca de mercado (7g): o "você está aqui" que chega aparece suave em vez
   // de em corte seco. Preço e ordem nunca animam.
   animateHere?: boolean;
+  // "aqui" é o local, não o produto: sem preço hoje a linha segue existindo,
+  // toda em cinza, com "você está aqui · trocar ›" e "sem preço hoje" no lugar do preço.
+  absent?: boolean;
 }
 
 // One line of the ONDE block (Resposta, artifact 3a–3d). Distinct from
@@ -28,7 +31,7 @@ interface StoreRowProps {
 // default=border) and two different badge shapes — a standalone pill
 // ("menor preço") vs. a combined here+winner pill ("◉ você está aqui ·
 // menor preço") — which ListRow's single fixed-style subtitle can't express.
-export function StoreRow({ storeName, distanceKm, price, isWinner, isHere, freshnessLabel, onSwap, muted, animateHere }: StoreRowProps) {
+export function StoreRow({ storeName, distanceKm, price, isWinner, isHere, freshnessLabel, onSwap, muted, animateHere, absent }: StoreRowProps) {
   const borderColor = muted ? colors.border : isWinner ? colors.brand : colors.border;
   // The dark "você está aqui" border is its own layer so it can fade in (7g)
   // while the row itself, and its price, stay put.
@@ -39,13 +42,20 @@ export function StoreRow({ storeName, distanceKm, price, isWinner, isHere, fresh
     <View style={[styles.row, { borderColor }]}>
       {hereBorder && <Animated.View pointerEvents="none" style={styles.hereBorder} entering={hereEntering} />}
       {/* Ink normally; gray once the price is not from the last round ("há N dias") or the row is muted. */}
-      <ChainLogo chain={storeName} color={muted || freshnessLabel ? colors.secondary : colors.ink} />
+      <ChainLogo chain={storeName} color={muted || absent || freshnessLabel ? colors.secondary : colors.ink} />
       <View style={styles.textColumn}>
-        <Text style={[styles.name, muted && styles.mutedText]}>
+        <Text style={[styles.name, (muted || absent) && styles.mutedText]}>
           {storeName}
           {distanceKm != null ? <Text style={styles.distance}> · {distanceKm.toFixed(1).replace('.', ',')} km</Text> : null}
         </Text>
-        {muted ? (
+        {absent ? (
+          <View style={styles.hereLine}>
+            <Text style={styles.hereText}>você está aqui ·</Text>
+            <PressableFeedback feedback="link" onPress={onSwap} hitSlop={8}>
+              <Text style={styles.swapLink}>trocar ›</Text>
+            </PressableFeedback>
+          </View>
+        ) : muted ? (
           freshnessLabel ? <Text style={styles.freshness}>{freshnessLabel}</Text> : null
         ) : isHere && isWinner ? (
           <Animated.View style={styles.hereWinnerBadge} entering={hereEntering}>
@@ -69,7 +79,9 @@ export function StoreRow({ storeName, distanceKm, price, isWinner, isHere, fresh
           <Text style={styles.freshness}>{freshnessLabel}</Text>
         ) : null}
       </View>
-      <Text style={[styles.price, isWinner && !muted && styles.priceWinner, muted && styles.mutedText]}>{formatBRL(price)}</Text>
+      <Text style={[styles.price, isWinner && !muted && styles.priceWinner, (muted || absent) && styles.mutedText]}>
+        {price == null ? 'sem preço hoje' : formatBRL(price)}
+      </Text>
     </View>
   );
 }

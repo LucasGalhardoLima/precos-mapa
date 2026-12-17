@@ -14,7 +14,7 @@ App atual em React Native, 5 abas (Início, Busca, Mapa, Lista, Alertas), rankin
 2. **Frescor em 3 estados.** Atualizado na última rodada: sem rótulo. 2–3 dias: entra no ONDE com "há N dias" em cinza. Mais de 3 dias: "sem preço hoje", fora do ranking, só em "ver todos os mercados". Loja inteira falhou: faixa âmbar "X: preços de N dias atrás".
 3. **Identidade por EAN.** Comparação entre mercados só para produtos com EAN. Sem EAN: um mercado só, nunca casado por nome entre lojas.
 4. **Entrada: texto + código de barras.** Foto/reconhecimento de embalagem fora do MLP.
-5. **"Você está aqui".** Mercado mais próximo pelo GPS, com um toque para trocar. Sem geofence, sem check-in.
+5. **"Você está aqui".** Mercado mais próximo pelo GPS, com um toque para trocar. Sem geofence, sem check-in. O "aqui" é sobre o local, não sobre o produto (Lucas, 2026-12-17): se o mercado escolhido não tem preço de hoje do item, a Resposta mostra uma linha cinza dele no fim do ONDE — "você está aqui · trocar ›" e "sem preço hoje" no lugar do preço, sem vencedor, fora do "N de 4 mercados". Assim o "trocar" nunca some.
 6. **Busca por departamento fora.** Busca resolve só produto. Departamentos existem apenas no onboarding.
 7. **Hoje + Busca = uma tela raiz.**
 8. **Raiz mostra só os itens do usuário.** Nada de ofertas por categoria. Princípio: nada de informação não solicitada.
