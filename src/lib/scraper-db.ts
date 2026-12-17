@@ -41,11 +41,6 @@
  * translation of product-match.ts's/crawler-promotions.ts's existing
  * supabase-js calls, verified column-for-column against the RPCs' current
  * definitions (migrations 065, 070) — not reinvented.
- *
- * shortcut: the direct path skips enrichProductFromCosmos (best-effort,
- * fire-and-forget HTTP enrichment, unrelated to price freshness) — upgrade:
- * route it through updateProductIfNull too if that gap turns out to matter
- * while running in direct mode for longer than a short bridge.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Client } from 'pg';
@@ -102,8 +97,10 @@ export interface ScraperDb {
   setCategoryL2FromTree(productId: string, slug: string, opts?: { force?: boolean }): Promise<void>;
   /** Resolves true when the row was written, false when the write failed (already logged). Callers must count the false. */
   upsertStorePrice(row: StorePriceRow): Promise<boolean>;
-  /** store_prices rows for the store touched at/after `sinceIso` — the end-of-run sanity check's SKU count (scripts/lib/sanity-check.ts). */
-  countStorePricesSince(storeId: string, sinceIso: string): Promise<number>;
+  /** store_prices rows for the store touched at/after `sinceIso` (and before `untilIso`, exclusive, when given) — the end-of-run sanity check's SKU count (scripts/lib/sanity-check.ts). */
+  countStorePricesSince(storeId: string, sinceIso: string, untilIso?: string): Promise<number>;
+  /** Latest store_prices.updated_at for the store strictly before `beforeIso`, or null — locates the previous run for the sanity baseline. */
+  latestStorePriceUpdateBefore(storeId: string, beforeIso: string): Promise<string | null>;
   syncCrawlerPromotion(input: SyncCrawlerPromotionInput): Promise<void>;
 }
 
@@ -166,14 +163,28 @@ export function createRestScraperDb(supabase: SupabaseClient): ScraperDb {
       return true;
     },
 
-    async countStorePricesSince(storeId, sinceIso) {
-      const { count, error } = await supabase
+    async countStorePricesSince(storeId, sinceIso, untilIso) {
+      let q = supabase
         .from('store_prices')
         .select('product_id', { count: 'exact', head: true })
         .eq('store_id', storeId)
         .gte('updated_at', sinceIso);
+      if (untilIso) q = q.lt('updated_at', untilIso);
+      const { count, error } = await q;
       if (error) throw new Error(`countStorePricesSince: ${error.message}`);
       return count ?? 0;
+    },
+
+    async latestStorePriceUpdateBefore(storeId, beforeIso) {
+      const { data, error } = await supabase
+        .from('store_prices')
+        .select('updated_at')
+        .eq('store_id', storeId)
+        .lt('updated_at', beforeIso)
+        .order('updated_at', { ascending: false })
+        .limit(1);
+      if (error) throw new Error(`latestStorePriceUpdateBefore: ${error.message}`);
+      return data?.[0]?.updated_at ?? null;
     },
 
     syncCrawlerPromotion: (input) => syncCrawlerPromotionRest(supabase, input),
@@ -271,7 +282,6 @@ export function createDirectScraperDb(client: Client): ScraperDb {
       }
       throw new Error(`Erro ao criar produto: ${err instanceof Error ? err.message : err}`);
     }
-    // Cosmos enrichment intentionally skipped here — see file header.
   }
 
   return {
@@ -335,9 +345,17 @@ export function createDirectScraperDb(client: Client): ScraperDb {
       }
     },
 
-    async countStorePricesSince(storeId, sinceIso) {
-      const { rows } = await client.query<{ n: string }>('select count(*)::text as n from store_prices where store_id = $1 and updated_at >= $2', [storeId, sinceIso]);
+    async countStorePricesSince(storeId, sinceIso, untilIso) {
+      const { rows } = await client.query<{ n: string }>(
+        'select count(*)::text as n from store_prices where store_id = $1 and updated_at >= $2 and ($3::timestamptz is null or updated_at < $3)',
+        [storeId, sinceIso, untilIso ?? null],
+      );
       return Number(rows[0].n);
+    },
+
+    async latestStorePriceUpdateBefore(storeId, beforeIso) {
+      const { rows } = await client.query<{ t: string | null }>('select max(updated_at)::text as t from store_prices where store_id = $1 and updated_at < $2', [storeId, beforeIso]);
+      return rows[0].t ? new Date(rows[0].t).toISOString() : null;
     },
 
     async syncCrawlerPromotion(input) {

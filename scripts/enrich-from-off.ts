@@ -1,12 +1,12 @@
 /**
  * Enriches products with image_url and brand from Open Food Facts (OFF).
  * OFF allows ~100 req/min — use 700ms delay + backoff on 429.
- * Does NOT touch reference_price (Cosmos is the source of truth for that).
+ * Does NOT touch reference_price.
  *
  * Usage:
  *   node_modules/.bin/tsx scripts/enrich-from-off.ts
  *
- * Required env vars (same as seed-cosmos-catalog.ts):
+ * Required env vars:
  *   NEXT_PUBLIC_SUPABASE_URL
  *   SUPABASE_SERVICE_ROLE_KEY
  */

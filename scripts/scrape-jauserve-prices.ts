@@ -438,10 +438,8 @@ async function main() {
             isNew = result.isNew;
             if (result.isNew) {
               created++;
-              // Set the real, retailer-confirmed EAN directly — more reliable
-              // than findOrCreateProduct's own best-effort Cosmos name-search.
-              // Guarded the same as Cosmos enrichment, so whichever write
-              // lands first wins without clobbering the other.
+              // Set the real, retailer-confirmed EAN directly; guarded so it
+              // never clobbers an EAN that is already set.
               await db.updateProductIfNull(productId, 'ean', { ean: parsed.ean });
             } else {
               matchedByFuzzy++;
