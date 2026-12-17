@@ -100,7 +100,8 @@ export interface ScraperDb {
    * without `force` (catalog normalization: docs/poup-prd-normalizacao-catalogo.md).
    */
   setCategoryL2FromTree(productId: string, slug: string, opts?: { force?: boolean }): Promise<void>;
-  upsertStorePrice(row: StorePriceRow): Promise<void>;
+  /** Resolves true when the row was written, false when the write failed (already logged). Callers must count the false. */
+  upsertStorePrice(row: StorePriceRow): Promise<boolean>;
   /** store_prices rows for the store touched at/after `sinceIso` — the end-of-run sanity check's SKU count (scripts/lib/sanity-check.ts). */
   countStorePricesSince(storeId: string, sinceIso: string): Promise<number>;
   syncCrawlerPromotion(input: SyncCrawlerPromotionInput): Promise<void>;
@@ -158,7 +159,11 @@ export function createRestScraperDb(supabase: SupabaseClient): ScraperDb {
         },
         { onConflict: 'product_id,store_id' },
       );
-      if (error) console.warn(`  [store_prices upsert failed] ${row.productId}/${row.storeId}: ${error.message}`);
+      if (error) {
+        console.warn(`  [store_prices upsert failed] ${row.productId}/${row.storeId}: ${error.message}`);
+        return false;
+      }
+      return true;
     },
 
     async countStorePricesSince(storeId, sinceIso) {
@@ -323,8 +328,10 @@ export function createDirectScraperDb(client: Client): ScraperDb {
              confidence = excluded.confidence, valid_until = excluded.valid_until, updated_at = excluded.updated_at`,
           [row.productId, row.storeId, row.price, row.isPromo, row.source, row.confidence, row.validUntil, new Date().toISOString()],
         );
+        return true;
       } catch (err) {
         console.warn(`  [store_prices upsert failed] ${row.productId}/${row.storeId}: ${err instanceof Error ? err.message : err}`);
+        return false;
       }
     },
 

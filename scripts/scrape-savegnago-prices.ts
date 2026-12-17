@@ -109,6 +109,9 @@ import { refineCategoryL2 } from '../src/lib/category-refinement';
 import { loadLeafCategoryMap, resolveCategoryL2 } from '../src/lib/savegnago-leaf-category';
 import { connectAsServiceRole, createDirectScraperDb, createRestScraperDb, type ScraperDb } from '../src/lib/scraper-db';
 import { finishScrapeSanity, previousSkuCount } from './lib/sanity-check';
+import { checkWriteFailures, createFailureGuard, parseJsonOrNull } from './lib/run-guards';
+
+const MAX_CONSECUTIVE_FAILURES = 25;
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -205,7 +208,10 @@ interface Checkpoint {
 
 function loadCheckpoint(): Checkpoint {
   if (!existsSync(CHECKPOINT_FILE)) return { processedProductIds: [], completedCategoryIds: [] };
-  return JSON.parse(readFileSync(CHECKPOINT_FILE, 'utf-8'));
+  // A truncated file (job killed mid-write) must start fresh, not crash the run.
+  const cp = parseJsonOrNull<Partial<Checkpoint>>(readFileSync(CHECKPOINT_FILE, 'utf-8'));
+  if (!cp) console.warn('Checkpoint file is unreadable — starting fresh.');
+  return { processedProductIds: cp?.processedProductIds ?? [], completedCategoryIds: cp?.completedCategoryIds ?? [] };
 }
 
 function saveCheckpoint(processed: Set<string>, completed: Set<number>): void {
@@ -270,6 +276,13 @@ async function main() {
   let categoryAssigned = 0;
   const categoryNotAssigned = { conflict: 0, unmapped: 0, unknown_leaf: 0 };
   let processedThisRun = 0;
+  let failedProducts = 0;
+  let writeAttempts = 0;
+  let writeFailures = 0;
+  // Two guards on purpose: a successful page fetch must not reset the streak of failed DB writes (and vice versa).
+  const fetchGuard = createFailureGuard(MAX_CONSECUTIVE_FAILURES, 'savegnago category fetch');
+  const writeGuard = createFailureGuard(MAX_CONSECUTIVE_FAILURES, 'savegnago product writes');
+  const incompleteLeaves: string[] = [];
 
   categoryLoop: for (const leaf of leaves) {
     if (completed.has(leaf.id)) continue;
@@ -277,9 +290,20 @@ async function main() {
 
     let from = 0;
     let categoryProductCount = 0;
+    let leafFailed = false;
     while (from < MAX_RESULTS_PER_CATEGORY) {
       const to = from + PAGE_SIZE - 1;
-      const products = await fetchCategoryPage(leaf.idPath, from, to, cookie);
+      let products: VtexProduct[];
+      try {
+        products = await fetchCategoryPage(leaf.idPath, from, to, cookie);
+        fetchGuard.success();
+      } catch (err) {
+        // Not "end of category": the leaf stays out of `completed` so a resumed run retries it.
+        console.warn(`  [leaf incomplete] ${leaf.path}: ${err instanceof Error ? err.message : err}`);
+        leafFailed = true;
+        fetchGuard.failure(err instanceof Error ? err.message : String(err)); // throws after N in a row
+        break;
+      }
       await sleep(DELAY_MS);
 
       if (products.length === 0) break; // last page (or 2500-cap truncation)
@@ -297,126 +321,141 @@ async function main() {
           continue;
         }
 
-        if (DRY_RUN) {
-          reviewRows.push(
-            [
-              parsed.productId,
-              parsed.ean ?? '',
-              `"${parsed.name.replace(/"/g, '""')}"`,
-              parsed.brand ? `"${parsed.brand.replace(/"/g, '""')}"` : '',
-              `"${leaf.path}"`,
-              parsed.price,
-              parsed.listPrice,
-              String(parsed.isPromo),
-              '',
-              '',
-            ].join(','),
-          );
-        } else {
-          let productId: string;
-          let isNew = false;
+        try {
+          if (DRY_RUN) {
+            reviewRows.push(
+              [
+                parsed.productId,
+                parsed.ean ?? '',
+                `"${parsed.name.replace(/"/g, '""')}"`,
+                parsed.brand ? `"${parsed.brand.replace(/"/g, '""')}"` : '',
+                `"${leaf.path}"`,
+                parsed.price,
+                parsed.listPrice,
+                String(parsed.isPromo),
+                '',
+                '',
+              ].join(','),
+            );
+          } else {
+            let productId: string;
+            let isNew = false;
 
-          if (parsed.ean) {
-            const existing = await db.findProductByEan(parsed.ean);
-            if (existing) {
-              productId = existing.id;
-              matchedByEan++;
+            if (parsed.ean) {
+              const existing = await db.findProductByEan(parsed.ean);
+              if (existing) {
+                productId = existing.id;
+                matchedByEan++;
+              } else {
+                const result = await db.findOrCreateProduct({
+                  name: parsed.name,
+                  categoryId: mapSavegnagoCategory(leaf.path),
+                  brand: parsed.brand ?? undefined,
+                  ean: parsed.ean,
+                  referencePrice: parsed.price,
+                  strictNoEanMatch: true,
+                });
+                productId = result.id;
+                isNew = result.isNew;
+                if (result.isNew) {
+                  created++;
+                  await db.updateProductIfNull(productId, 'ean', { ean: parsed.ean });
+                } else {
+                  matchedByFuzzy++;
+                }
+              }
             } else {
               const result = await db.findOrCreateProduct({
                 name: parsed.name,
                 categoryId: mapSavegnagoCategory(leaf.path),
                 brand: parsed.brand ?? undefined,
-                ean: parsed.ean,
                 referencePrice: parsed.price,
                 strictNoEanMatch: true,
               });
               productId = result.id;
               isNew = result.isNew;
-              if (result.isNew) {
-                created++;
-                await db.updateProductIfNull(productId, 'ean', { ean: parsed.ean });
-              } else {
-                matchedByFuzzy++;
-              }
+              if (result.isNew) created++;
+              else matchedByFuzzy++;
             }
-          } else {
-            const result = await db.findOrCreateProduct({
-              name: parsed.name,
-              categoryId: mapSavegnagoCategory(leaf.path),
-              brand: parsed.brand ?? undefined,
-              referencePrice: parsed.price,
-              strictNoEanMatch: true,
-            });
-            productId = result.id;
-            isNew = result.isNew;
-            if (result.isNew) created++;
-            else matchedByFuzzy++;
-          }
 
-          await db.upsertStorePrice({
-            productId,
-            storeId: store.id,
-            price: parsed.price,
-            isPromo: parsed.isPromo,
-            source: 'crawler',
-            confidence: 1.0,
-            validUntil: null,
-          });
-
-          // Image is a free ride on data already fetched for the price (no
-          // extra request) — but it must never be able to take the price
-          // down with it. Never overwrites an existing image_url (source
-          // priority is retailer > OFF; guarded on image_url IS NULL, same
-          // pattern as scrape-jauserve-prices.ts), and any failure here is
-          // swallowed so it can't affect the store_prices write above,
-          // which has already happened by now.
-          if (parsed.imageUrl) {
-            try {
-              await db.updateProductIfNull(productId, 'image_url', { image_url: parsed.imageUrl, image_source: 'savegnago' });
-            } catch (imgErr) {
-              console.warn(`  [image_url write failed] ${parsed.productId}: ${imgErr}`);
-            }
-          }
-
-          // Category from the leaf tree (normalization phase B). Like the image
-          // above, it must never take the price write down with it, and it
-          // never overwrites a row a previous pass already normalized.
-          try {
-            const decision = resolveCategoryL2(p.categoriesIds, leafCategoryMap);
-            if (decision.slug !== null) {
-              await db.setCategoryL2FromTree(productId, refineCategoryL2(decision.slug, parsed.name));
-              categoryAssigned++;
-            } else {
-              categoryNotAssigned[decision.reason]++;
-            }
-          } catch (catErr) {
-            console.warn(`  [category_l2 write failed] ${parsed.productId}: ${catErr}`);
-          }
-
-          if (parsed.isPromo) {
-            await db.syncCrawlerPromotion({
+            writeAttempts++;
+            const written = await db.upsertStorePrice({
               productId,
               storeId: store.id,
-              originalPrice: parsed.listPrice,
-              promoPrice: parsed.price,
+              price: parsed.price,
+              isPromo: parsed.isPromo,
+              source: 'crawler',
+              confidence: 1.0,
+              validUntil: null,
             });
-          }
+            if (!written) {
+              writeFailures++;
+              throw new Error('store_prices write failed');
+            }
 
-          reviewRows.push(
-            [
-              parsed.productId,
-              parsed.ean ?? '',
-              `"${parsed.name.replace(/"/g, '""')}"`,
-              parsed.brand ? `"${parsed.brand.replace(/"/g, '""')}"` : '',
-              `"${leaf.path}"`,
-              parsed.price,
-              parsed.listPrice,
-              String(parsed.isPromo),
-              productId,
-              String(isNew),
-            ].join(','),
-          );
+            // Image is a free ride on data already fetched for the price (no
+            // extra request) — but it must never be able to take the price
+            // down with it. Never overwrites an existing image_url (source
+            // priority is retailer > OFF; guarded on image_url IS NULL, same
+            // pattern as scrape-jauserve-prices.ts), and any failure here is
+            // swallowed so it can't affect the store_prices write above,
+            // which has already happened by now.
+            if (parsed.imageUrl) {
+              try {
+                await db.updateProductIfNull(productId, 'image_url', { image_url: parsed.imageUrl, image_source: 'savegnago' });
+              } catch (imgErr) {
+                console.warn(`  [image_url write failed] ${parsed.productId}: ${imgErr}`);
+              }
+            }
+
+            // Category from the leaf tree (normalization phase B). Like the image
+            // above, it must never take the price write down with it, and it
+            // never overwrites a row a previous pass already normalized.
+            try {
+              const decision = resolveCategoryL2(p.categoriesIds, leafCategoryMap);
+              if (decision.slug !== null) {
+                await db.setCategoryL2FromTree(productId, refineCategoryL2(decision.slug, parsed.name));
+                categoryAssigned++;
+              } else {
+                categoryNotAssigned[decision.reason]++;
+              }
+            } catch (catErr) {
+              console.warn(`  [category_l2 write failed] ${parsed.productId}: ${catErr}`);
+            }
+
+            if (parsed.isPromo) {
+              await db.syncCrawlerPromotion({
+                productId,
+                storeId: store.id,
+                originalPrice: parsed.listPrice,
+                promoPrice: parsed.price,
+              });
+            }
+
+            reviewRows.push(
+              [
+                parsed.productId,
+                parsed.ean ?? '',
+                `"${parsed.name.replace(/"/g, '""')}"`,
+                parsed.brand ? `"${parsed.brand.replace(/"/g, '""')}"` : '',
+                `"${leaf.path}"`,
+                parsed.price,
+                parsed.listPrice,
+                String(parsed.isPromo),
+                productId,
+                String(isNew),
+              ].join(','),
+            );
+          }
+        } catch (err) {
+          // One bad product (DB error, lost connection) must not abort the run; the guard aborts when they pile up.
+          // Not added to `processed`, so a resumed run retries it.
+          failedProducts++;
+          console.warn(`  [product failed] ${parsed.productId} ${parsed.name}: ${err instanceof Error ? err.message : err}`);
+          writeGuard.failure(err instanceof Error ? err.message : String(err)); // throws after N in a row
+          continue;
         }
+        if (!DRY_RUN) writeGuard.success();
 
         console.log(
           `  [${leaf.path}] ${parsed.name} R$ ${parsed.price.toFixed(2)}${parsed.ean ? ` (EAN ${parsed.ean})` : ' (sem EAN)'}${parsed.isPromo ? ' [OFERTA]' : ''}`,
@@ -434,6 +473,12 @@ async function main() {
 
     if (categoryProductCount >= MAX_RESULTS_PER_CATEGORY) {
       console.warn(`  [WARNING] category "${leaf.path}" (id ${leaf.id}) hit the ${MAX_RESULTS_PER_CATEGORY}-result cap — some products may be missing.`);
+    }
+
+    if (leafFailed) {
+      incompleteLeaves.push(leaf.path);
+      saveCheckpoint(processed, completed);
+      continue; // never mark a leaf whose pages failed as completed
     }
 
     // shortcut: resume granularity is per-category, not per-page — if a run
@@ -454,6 +499,7 @@ async function main() {
   console.log(`  New products created: ${created}`);
   console.log(`  Skipped (unavailable at this store): ${skippedUnavailable}`);
   console.log(`  category_l2 from leaf tree: ${categoryAssigned} assigned, not assigned: ${JSON.stringify(categoryNotAssigned)}`);
+  console.log(`  Failed products: ${failedProducts} (${writeFailures} of them store_prices writes), incomplete categories: ${incompleteLeaves.length}`);
   console.log(`Total processed across all runs: ${processed.size}`);
   console.log(`Categories completed: ${completed.size} / ${leaves.length}`);
   console.log(`Review file: ${REVIEW_FILE}`);
@@ -470,7 +516,12 @@ async function main() {
     console.log('All categories covered — checkpoint cleared so the next run does a fresh refresh.');
   }
   console.log('════════════════════════════════════');
-  await finishScrapeSanity(db, { retailer: 'savegnago', storeId: store.id, runStartedAt, previous: previousCount, skip: DRY_RUN || limitArg() !== undefined });
+  await finishScrapeSanity(db, { retailer: 'savegnago', storeId: store.id, runStartedAt, previous: previousCount, incompleteDepartments: incompleteLeaves, skip: DRY_RUN || limitArg() !== undefined });
+  const writeFailure = checkWriteFailures({ retailer: 'savegnago', failed: writeFailures, attempted: writeAttempts });
+  if (writeFailure) {
+    console.log(`::error::${writeFailure}`);
+    process.exitCode = 1;
+  }
   if (directClient) await directClient.end();
 }
 
