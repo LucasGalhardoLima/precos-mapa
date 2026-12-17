@@ -1,22 +1,23 @@
 /**
  * Pure decision logic for Tenda's discovery loop, kept out of the script so it can be unit tested
  * (the script itself needs Playwright + Supabase to import).
- *
- * Starting point is the OLD behaviour on purpose: tests were written against it first (red),
- * then the functions below were changed.
  */
 
-/** Wait before the next attempt of the same page. `attempt` is the 1-based attempt that just failed. */
+const EMPTY_BODY_BACKOFF_MS = [5_000, 15_000, 30_000];
+
+/**
+ * Wait before the next attempt of the same page. `attempt` is the 1-based attempt that just failed.
+ * An empty HTTP 200 body is the throttle signature (2026-12-08/09/15) and clears in tens of seconds,
+ * so it gets a much longer wait than the ~1s used for ordinary timeouts/5xx.
+ */
 export function retryBackoffMs(attempt: number, emptyBody: boolean): number {
-  void emptyBody;
-  return 800 * attempt;
+  if (!emptyBody) return 800 * attempt;
+  return EMPTY_BODY_BACKOFF_MS[Math.min(attempt, EMPTY_BODY_BACKOFF_MS.length) - 1];
 }
 
 /** True when a department should stop paginating (consecutive-failure threshold reached). */
 export function shouldStopDepartment(consecutiveErrors: number, maxConsecutive: number): boolean {
-  void consecutiveErrors;
-  void maxConsecutive;
-  return false;
+  return consecutiveErrors >= maxConsecutive;
 }
 
 /**
@@ -25,6 +26,5 @@ export function shouldStopDepartment(consecutiveErrors: number, maxConsecutive: 
  * threw away a throttle that would have cleared within the retry pause.
  */
 export function shouldAbortDiscovery(hitThreshold: boolean, failedPagesAfterRetry: number): boolean {
-  void failedPagesAfterRetry;
-  return hitThreshold;
+  return hitThreshold && failedPagesAfterRetry > 0;
 }

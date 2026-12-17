@@ -88,6 +88,7 @@ import {
   type TendaCategoryResponse,
 } from './lib/tenda-parse';
 import { fetchWithTimeout as sharedFetchWithTimeout, sleep } from './lib/http';
+import { retryBackoffMs, shouldAbortDiscovery, shouldStopDepartment } from './lib/tenda-discovery-policy';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -184,7 +185,7 @@ interface FetchAttemptResult {
  * of pages (and their products) on a full run. A short retry with backoff
  * clears the vast majority of these.
  */
-async function fetchCategoryPageWithRetry(url: string, maxAttempts = 3): Promise<FetchAttemptResult> {
+async function fetchCategoryPageWithRetry(url: string, maxAttempts = 4): Promise<FetchAttemptResult> {
   let diagnostic = 'unknown';
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
@@ -203,7 +204,7 @@ async function fetchCategoryPageWithRetry(url: string, maxAttempts = 3): Promise
             `HTTP 200 but JSON parse failed: ${parseErr instanceof Error ? parseErr.message : parseErr} ` +
             `[content-type=${h('content-type')} bodyLen=${rawBody.length} server=${h('server')} cf-ray=${h('cf-ray')} ` +
             `retry-after=${h('retry-after')} ratelimit-remaining=${h('x-ratelimit-remaining')} body="${rawBody.slice(0, 200).replace(/\s+/g, ' ')}"]`;
-          if (attempt < maxAttempts) await sleep(800 * attempt);
+          if (attempt < maxAttempts) await sleep(retryBackoffMs(attempt, rawBody.length === 0));
           continue;
         }
         if (data.error) return { ok: false, data, diagnostic: `HTTP 200 with API error field: ${data.error}` };
@@ -220,7 +221,7 @@ async function fetchCategoryPageWithRetry(url: string, maxAttempts = 3): Promise
     } catch (err) {
       diagnostic = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
     }
-    if (attempt < maxAttempts) await sleep(800 * attempt);
+    if (attempt < maxAttempts) await sleep(retryBackoffMs(attempt, false));
   }
   return { ok: false, data: null, diagnostic };
 }
@@ -389,6 +390,9 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
     let totalPages = 1;
     let deptNew = 0;
     const failedPages: number[] = [];
+    let hitThreshold = false;
+    let lastDiagnostic = '';
+    consecutiveErrors = 0; // a previous department's failures must not carry over
     const ingest = (products: TendaCategoryResponse['products']) => {
       deptNew += ingestProducts(products, bySku, branchId, dept.name);
     };
@@ -402,11 +406,14 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
         failedPages.push(pageNum);
         const ageMin = Math.round((Date.now() - sessionStartedAt) / 60000);
         console.warn(`  [${dept.name} p${pageNum}] bad response (${consecutiveErrors}/${MAX_CONSECUTIVE_API_ERRORS} consecutive errors, cartId session age ${ageMin}min): ${result.diagnostic}`);
-        if (consecutiveErrors >= MAX_CONSECUTIVE_API_ERRORS) {
-          throw new Error(
-            `Aborting discovery: ${MAX_CONSECUTIVE_API_ERRORS} consecutive bad responses from the category API. ` +
-              `Last diagnostic: ${result.diagnostic}. Checkpoint saved through the last completed department (persisted in scraper_checkpoints when Supabase env vars are set, else a local file).`,
-          );
+        if (shouldStopDepartment(consecutiveErrors, MAX_CONSECUTIVE_API_ERRORS)) {
+          // 2026-12-15: throwing here skipped the retry pass below and lost 44 min of Bazar pages.
+          // Stop paginating, queue the pages never reached, and let the retry pass (after its pause)
+          // decide; the abort now happens only if pages still fail after it.
+          hitThreshold = true;
+          lastDiagnostic = result.diagnostic;
+          for (let rest = pageNum + 1; rest <= totalPages && rest <= MAX_PAGES_PER_DEPARTMENT; rest++) failedPages.push(rest);
+          break;
         }
         await sleep(DISCOVERY_DELAY_MS);
         continue;
@@ -425,17 +432,32 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
     if (failedPages.length > 0) {
       console.warn(`  ${dept.name}: retrying ${failedPages.length} failed page(s) after ${FAILED_PAGE_RETRY_PAUSE_MS / 1000}s pause: ${failedPages.join(', ')}`);
       await sleep(FAILED_PAGE_RETRY_PAUSE_MS);
+      let retryErrors = 0;
       for (const pageNum of [...failedPages]) {
         const result = await fetchCategoryPageWithRetry(buildCategoryUrl(dept.id, dept.link, pageNum, cartId));
         totalRequests++;
         if (result.ok && result.data) {
+          retryErrors = 0;
           ingest(result.data.products);
           failedPages.splice(failedPages.indexOf(pageNum), 1);
         } else {
+          retryErrors++;
+          lastDiagnostic = result.diagnostic;
           console.warn(`  [${dept.name} p${pageNum}] still failing on retry pass: ${result.diagnostic}`);
+          // Still throttled: don't burn ~50s per remaining page; leave them failed.
+          if (shouldStopDepartment(retryErrors, MAX_CONSECUTIVE_API_ERRORS)) break;
         }
         await sleep(DISCOVERY_DELAY_MS);
       }
+    }
+    if (shouldAbortDiscovery(hitThreshold, failedPages.length)) {
+      // Persist what was collected (this department stays out of completedDeptIds) so the rerun
+      // resumes instead of repeating every earlier department.
+      await saveDiscoveryCheckpoint(branchId, completedDeptIds, bySku);
+      throw new Error(
+        `Aborting discovery in ${dept.name}: ${MAX_CONSECUTIVE_API_ERRORS} consecutive bad responses from the category API and ${failedPages.length} page(s) still failing after the retry pass. ` +
+          `Last diagnostic: ${lastDiagnostic}. Checkpoint saved with ${bySku.size} SKUs through the last completed department (persisted in scraper_checkpoints when Supabase env vars are set, else a local file).`,
+      );
     }
     console.log(`  ${dept.name} (id=${dept.id}): ${totalPages} pages, ${deptNew} new unique SKUs (running total: ${bySku.size})`);
     if (failedPages.length > 0) {
@@ -451,10 +473,8 @@ async function discoverCatalog(cartId: string, branchId: string): Promise<Map<st
   }
 
   console.log(`\nDiscovery done: ${totalRequests} API requests, ${bySku.size} unique SKUs across ${DEPARTMENTS.length} departments.\n`);
-  // Discovery checkpoint exists only to survive a mid-run crash — a clean finish means this
-  // snapshot is fully fresh, so clear it. Otherwise every future run would silently skip
-  // discovery and keep serving today's prices forever instead of re-scraping.
-  await remoteCheckpoint.clear(DISCOVERY_CHECKPOINT_KEY, DISCOVERY_CHECKPOINT_OPTS);
+  // Cleared by main() once the write phase finishes, not here: a crash during the write phase
+  // should resume from this snapshot instead of re-crawling ~90 min (see main()).
   return bySku;
 }
 
@@ -629,6 +649,13 @@ async function main() {
     if (processed.size % CHECKPOINT_SAVE_EVERY === 0) await saveCheckpoint(processed);
   }
   await saveCheckpoint(processed);
+
+  // The discovery checkpoint exists only to survive a mid-run crash. Clearing it here (write phase
+  // done) rather than right after discovery means a crash while writing resumes from the same
+  // snapshot (<= 12h old via maxAgeMs) and the processed-SKU checkpoint skips what was already
+  // written, instead of re-crawling. A clean finish still clears it, so future runs never skip
+  // discovery and keep serving today's prices.
+  await remoteCheckpoint.clear(DISCOVERY_CHECKPOINT_KEY, DISCOVERY_CHECKPOINT_OPTS);
 
   writeFileSync(REVIEW_FILE, reviewRows.join('\n'));
 
