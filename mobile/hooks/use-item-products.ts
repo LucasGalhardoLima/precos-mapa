@@ -3,6 +3,7 @@ import { supabase } from '@/lib/supabase';
 import {
   parseDefaultSize,
   nameVariants,
+  PET_NAME_TERMS,
   formatSize,
   type GenericItem,
   type PinnedProduct,
@@ -46,6 +47,8 @@ export function useItemProducts(item: GenericItem | null) {
           .select('id, name, image_url, ean, size_value, size_unit')
           .or(nameVariants(label).map((v) => `name.ilike.%${v}%`).join(','))
           .not('ean', 'is', null);
+        // Ração de cachorro/gato leva "arroz" no nome: fora, no servidor, para não ocupar o teto de 8.
+        for (const term of PET_NAME_TERMS) query = query.not('name', 'ilike', `%${term}%`);
         if (size) query = query.eq('size_value', size.value).eq('size_unit', size.unit);
 
         const { data, error } = await query.order('name').limit(SHEET_LIMIT);

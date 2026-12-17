@@ -213,3 +213,14 @@ export async function areItemsMigrated(): Promise<boolean> {
     return false;
   }
 }
+
+// A folha "escolher tipo" lista produtos pelo nome do item genérico ("arroz"),
+// e o catálogo tem ração de cachorro com "arroz" no nome — categorizada como
+// "Alimentos", não "Pet" (medido em 2026-12-17: 50 de 54 itens de arroz 5 kg).
+// Filtro por nome, não por categoria. ilike não ignora acento, então há as duas grafias.
+export const PET_NAME_TERMS: string[] = ['cão', 'cães', 'caes', ' cao ', 'cachorro', 'ração', 'racao', 'filhote', 'gatos'];
+
+export function isPetFoodName(name: string): boolean {
+  const n = name.toLowerCase();
+  return PET_NAME_TERMS.some((t) => n.includes(t));
+}
