@@ -16,7 +16,7 @@
  *          browser, no matching risk — but coverage is low: tested against this
  *          catalog's long tail (products with no store_prices yet, i.e. not
  *          currently shown in the app) and got 0/39 real EANs. Regional chains
- *          stock far fewer SKUs than the national Cosmos database seeds. Still
+ *          stock far fewer SKUs than a national barcode database. Still
  *          worth running since it's nearly free and catches whatever overlap
  *          exists across the full catalog. (Tenda/Atacadão don't expose this
  *          API on their custom domain, so Phase 1 stays Savegnago-only; they're
