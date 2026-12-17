@@ -35,7 +35,7 @@ export function StoreRow({ storeName, distanceKm, price, isWinner, isHere, fresh
   const borderColor = muted ? colors.border : isWinner ? colors.brand : colors.border;
   // The dark "você está aqui" border is its own layer so it can fade in (7g)
   // while the row itself, and its price, stay put.
-  const hereBorder = !muted && !isWinner && isHere;
+  const hereBorder = !muted && !absent && !isWinner && isHere;
   const hereEntering = animateHere ? appear : undefined;
 
   return (
@@ -79,7 +79,7 @@ export function StoreRow({ storeName, distanceKm, price, isWinner, isHere, fresh
           <Text style={styles.freshness}>{freshnessLabel}</Text>
         ) : null}
       </View>
-      <Text style={[styles.price, isWinner && !muted && styles.priceWinner, (muted || absent) && styles.mutedText]}>
+      <Text style={[styles.price, isWinner && !muted && styles.priceWinner, (muted || absent) && styles.mutedText, absent && styles.absentPrice]}>
         {price == null ? 'sem preço hoje' : formatBRL(price)}
       </Text>
     </View>
@@ -179,6 +179,11 @@ const styles = StyleSheet.create({
   },
   priceWinner: {
     color: colors.brandInk,
+  },
+  // "sem preço hoje" é fato cinza, não preço: menor que um valor, para a linha não quebrar.
+  absentPrice: {
+    fontFamily: fontFamily.medium,
+    fontSize: 13,
   },
   mutedText: {
     color: colors.secondary,
