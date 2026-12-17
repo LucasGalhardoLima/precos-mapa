@@ -16,3 +16,26 @@ export async function fetchWithTimeout(
     clearTimeout(timer);
   }
 }
+
+// ─── Retry with backoff (stub — behavior lands with the implementation commit) ───
+
+export function isRetryableStatus(_status: number): boolean {
+  return false;
+}
+
+export function backoffDelayMs(_attempt: number, _baseMs = 1500): number {
+  return 0;
+}
+
+export interface BackoffOptions {
+  tries?: number;
+  timeoutMs?: number;
+  baseDelayMs?: number;
+  fetchImpl?: (url: string, init: { headers: Record<string, string>; signal: AbortSignal }) => Promise<Response>;
+  sleepImpl?: (ms: number) => Promise<void>;
+}
+
+export async function fetchWithBackoff(url: string, headers: Record<string, string>, opts: BackoffOptions = {}): Promise<Response> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  return fetchImpl(url, { headers, signal: new AbortController().signal });
+}
