@@ -41,11 +41,6 @@
  * translation of product-match.ts's/crawler-promotions.ts's existing
  * supabase-js calls, verified column-for-column against the RPCs' current
  * definitions (migrations 065, 070) — not reinvented.
- *
- * shortcut: the direct path skips enrichProductFromCosmos (best-effort,
- * fire-and-forget HTTP enrichment, unrelated to price freshness) — upgrade:
- * route it through updateProductIfNull too if that gap turns out to matter
- * while running in direct mode for longer than a short bridge.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Client } from 'pg';
@@ -266,7 +261,6 @@ export function createDirectScraperDb(client: Client): ScraperDb {
       }
       throw new Error(`Erro ao criar produto: ${err instanceof Error ? err.message : err}`);
     }
-    // Cosmos enrichment intentionally skipped here — see file header.
   }
 
   return {
