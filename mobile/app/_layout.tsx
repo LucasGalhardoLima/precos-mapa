@@ -5,6 +5,7 @@ import { Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold, Manrope_800Ext
 import * as SplashScreen from 'expo-splash-screen';
 import { View, Text, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { colors, fontFamily, typography, spacing } from '../constants/tokens';
 import { FilledButton } from '../components/filled-button';
 import { TextLink } from '../components/text-link';
@@ -41,12 +42,17 @@ export default function RootLayout() {
 
   // Transições da prancha 6: empilhar/desempilhar e modal usam a animação nativa
   // (fora dos tokens); "Reduzir movimento" troca todas por aparecer suave.
+  // KeyboardProvider (prancha 7f): entrega a altura animada do teclado, quadro a
+  // quadro e na curva do sistema, à lista e à folha Acompanhar. "Reduzir movimento"
+  // não o desliga: o teclado segue o sistema.
   return (
-    <Stack screenOptions={{ headerShown: false, ...stackScreenOptions(reduceMotion) }}>
-      <Stack.Screen name="index" options={raizScreenOptions()} />
-      <Stack.Screen name="scan" options={scanScreenOptions(reduceMotion)} />
-      <Stack.Screen name="product/[id]" options={({ route }) => productScreenOptions(route.params as Record<string, unknown> | undefined, reduceMotion)} />
-    </Stack>
+    <KeyboardProvider>
+      <Stack screenOptions={{ headerShown: false, ...stackScreenOptions(reduceMotion) }}>
+        <Stack.Screen name="index" options={raizScreenOptions()} />
+        <Stack.Screen name="scan" options={scanScreenOptions(reduceMotion)} />
+        <Stack.Screen name="product/[id]" options={({ route }) => productScreenOptions(route.params as Record<string, unknown> | undefined, reduceMotion)} />
+      </Stack>
+    </KeyboardProvider>
   );
 }
 

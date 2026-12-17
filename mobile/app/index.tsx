@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, Pressable, Linking, BackHandler } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Pressable, Linking, BackHandler, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Animated from 'react-native-reanimated';
 import { useRouter, useFocusEffect } from 'expo-router';
@@ -13,6 +13,7 @@ import { TextLink } from '../components/text-link';
 import { SkeletonBar, SkeletonRow, SkeletonRows } from '../components/skeleton';
 import { FadeInContent } from '../components/fade-in-content';
 import { SwapLayer } from '../components/swap-layer';
+import { KeyboardAvoidingArea } from '../components/keyboard-avoiding-area';
 import { appear, vanish } from '../components/motion-presets';
 import { useLoadPhase, type LoadPhase } from '../hooks/use-load-phase';
 import { useReveal } from '../hooks/use-reveal';
@@ -28,6 +29,7 @@ import { syncWithin } from '../lib/onboarding-sync';
 import { supabaseSyncDeps } from '../lib/onboarding-sync-deps';
 import { computeTitlePhrase, raizBodyState, type RaizBodyState, type TitlePhrase } from '../lib/raiz';
 import { searchFieldRef } from '../lib/search-focus';
+import { keyboardDismissMode } from '../lib/keyboard';
 import { resultadoSwap, shouldClearSearchOnBack } from '../lib/transitions';
 
 const RAIZ_TETO = 4;
@@ -169,7 +171,8 @@ export default function RaizScreen() {
         onBlur={() => setKeyboardVisible(false)}
         onScan={() => router.push('/scan')}
       />
-      <View style={styles.content}>
+      {/* A área de baixo encolhe com o teclado (7f); a lista rola dentro dela. */}
+      <KeyboardAvoidingArea style={styles.content}>
         <SwapLayer visible={!showResultado} enter="fade" exit={swap.raizExit}>
           <RaizBody
             trackedRows={trackedRows}
@@ -213,7 +216,7 @@ export default function RaizScreen() {
             }}
           />
         </SwapLayer>
-      </View>
+      </KeyboardAvoidingArea>
     </SafeAreaView>
   );
 }
@@ -500,7 +503,12 @@ function ResultadoBody({
 
   return (
     <FadeInContent animate={fadeIn} style={styles.content}>
-      <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        style={styles.body}
+        contentContainerStyle={styles.bodyContent}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={keyboardDismissMode(Platform.OS)}
+      >
         <View style={styles.listHeader}>
           <Text style={styles.blockLabel}>{totalCount} PRODUTOS</Text>
           <Text style={styles.blockLabelRight}>menor preço de hoje</Text>

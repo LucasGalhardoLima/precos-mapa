@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Keyboard, Modal, Pressable, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView, type GestureType } from 'react-native-gesture-handler';
+import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import Animated, { ReduceMotion, runOnJS, useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { colors } from '../constants/tokens';
 import { ease, motion, spring } from '../constants/motion';
@@ -15,8 +16,9 @@ interface SheetProps {
   // A folha terminou de descer (ou de sumir). O que muda na tela de baixo por
   // causa da folha espera por isto, para o olho ver o que mudou (7c, 7g).
   onClosed?: () => void;
-  // Quanto o teclado cobre (iOS: o teclado sobe por cima da janela do Modal).
-  keyboardInset?: number;
+  // A base da folha fica presa à altura animada do teclado (7f): folha e teclado
+  // chegam juntos e descem juntos. Só para a folha que tem campo de texto.
+  keyboardAware?: boolean;
   style?: StyleProp<ViewStyle>;
   children: ReactNode;
 }
@@ -26,7 +28,7 @@ interface SheetProps {
 // vez de @gorhom/bottom-sheet: o Modal já dá "voltar do Android fecha a folha sem
 // desempilhar a tela de baixo" e bloqueia o gesto de borda da tela de baixo.
 // Com "Reduzir movimento": opacidade em 200 ms, e o soltar do arrasto em corte seco.
-export function Sheet({ visible, onClose, onClosed, keyboardInset = 0, style, children }: SheetProps) {
+export function Sheet({ visible, onClose, onClosed, keyboardAware = false, style, children }: SheetProps) {
   const { height: windowHeight } = useWindowDimensions();
   const reduce = useReduceMotion();
   const [mounted, setMounted] = useState(visible);
@@ -44,7 +46,7 @@ export function Sheet({ visible, onClose, onClosed, keyboardInset = 0, style, ch
   if (visible) frozen.current = children;
   if (visible && !mounted) setMounted(true);
 
-  const offscreen = () => (sheetHeight.value > 0 ? sheetHeight.value : windowHeight) + keyboardInset;
+  const offscreen = () => (sheetHeight.value > 0 ? sheetHeight.value : windowHeight);
   const unmount = () => {
     closedByDrag.current = false;
     setMounted(false);
@@ -60,12 +62,15 @@ export function Sheet({ visible, onClose, onClosed, keyboardInset = 0, style, ch
         appear.value = withTiming(1, { ...motion.suave, reduceMotion: ReduceMotion.Never });
       } else {
         appear.value = 1;
-        translateY.value = windowHeight + keyboardInset;
+        translateY.value = windowHeight;
         translateY.value = withSpring(0, spring.folha);
       }
       return;
     }
     if (!mounted || closedByDrag.current) return;
+    // Teclado e folha descem juntos (7f): o teclado só começa a descer aqui,
+    // no mesmo quadro em que a folha sai; a base presa a ele faz o resto.
+    if (keyboardAware) Keyboard.dismiss();
     if (reduce) {
       appear.value = withTiming(0, { ...motion.suave, reduceMotion: ReduceMotion.Never }, (done) => {
         if (done) runOnJS(unmount)();
@@ -99,7 +104,7 @@ export function Sheet({ visible, onClose, onClosed, keyboardInset = 0, style, ch
     })
     .onEnd((e) => {
       const height = sheetHeight.value > 0 ? sheetHeight.value : windowHeight;
-      const target = height + keyboardInset;
+      const target = height;
       const close = shouldDismissSheet({ translationY: translateY.value, velocityY: e.velocityY, height });
       if (reduce) {
         translateY.value = close ? target : 0;
@@ -126,13 +131,15 @@ export function Sheet({ visible, onClose, onClosed, keyboardInset = 0, style, ch
   return (
     <Modal visible={mounted} transparent animationType="none" onRequestClose={onClose}>
       <GestureHandlerRootView style={styles.fill}>
-        <View style={[styles.root, { paddingBottom: keyboardInset }]}>
+        <View style={styles.root}>
           <Pressable style={styles.fill} onPress={onClose} accessibilityLabel="Fechar">
             <Animated.View style={[styles.backdrop, backdropStyle]} />
           </Pressable>
-          <Animated.View style={[style, sheetStyle]} onLayout={(e) => (sheetHeight.value = e.nativeEvent.layout.height)}>
-            <DragContext.Provider value={pan}>{visible ? children : frozen.current}</DragContext.Provider>
-          </Animated.View>
+          <KeyboardStickyView enabled={keyboardAware} style={styles.sticky}>
+            <Animated.View style={[style, sheetStyle]} onLayout={(e) => (sheetHeight.value = e.nativeEvent.layout.height)}>
+              <DragContext.Provider value={pan}>{visible ? children : frozen.current}</DragContext.Provider>
+            </Animated.View>
+          </KeyboardStickyView>
         </View>
       </GestureHandlerRootView>
     </Modal>
@@ -154,6 +161,8 @@ export function SheetDragZone({ children }: { children: ReactNode }) {
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   root: { flex: 1, justifyContent: 'flex-end' },
+  // Sem isto a folha alta deixaria de encolher dentro da janela.
+  sticky: { flexShrink: 1 },
   // Ink com opacidade animada (de 0 a 40%), a mesma cor de colors.backdrop.
   backdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: colors.ink },
 });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { View, Text, ScrollView, Pressable, KeyboardAvoidingView, Platform, Linking, StyleSheet, BackHandler } from 'react-native';
+import { View, Text, ScrollView, Pressable, Linking, StyleSheet, BackHandler } from 'react-native';
 import Animated, { FadeIn, FadeOut, LayoutAnimationConfig, ReduceMotion, SlideInLeft, SlideInRight } from 'react-native-reanimated';
 import { X } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -11,6 +11,7 @@ import { ListRow } from '../components/list-row';
 import { SearchField } from '../components/search-field';
 import { Chip } from '../components/chip';
 import { BackLink } from '../components/back-link';
+import { KeyboardAvoidingArea } from '../components/keyboard-avoiding-area';
 import { TextField } from '../components/text-field';
 import { ProductSheet } from '../components/product-sheet';
 import { PoupMark } from '../components/poup-mark';
@@ -302,27 +303,25 @@ function OnboardingSteps() {
         <View style={styles.headerBack}>
           <BackLink onPress={() => setStep('location')} />
         </View>
-        <ScrollView
-          contentContainerStyle={styles.cityContent}
-          keyboardShouldPersistTaps="handled"
-          automaticallyAdjustKeyboardInsets
-        >
-          <Text style={styles.headlineSm}>Qual é a sua cidade?</Text>
-          <SearchField value={query} onChangeText={setQuery} placeholder="digite sua cidade" />
-          <View style={styles.rows}>
-            {matches.map((c) => (
-              <ListRow key={`${c.city}|${c.state}`} title={`${c.city}, ${c.state}`} chevron onPress={() => onChooseCity(c)} />
-            ))}
-            {query.trim().length > 0 && matches.length === 0 ? (
-              <ListRow
-                title={query.trim()}
-                subtitle="ainda não estamos aqui"
-                chevron
-                onPress={() => onUseTypedCity(query.trim())}
-              />
-            ) : null}
-          </View>
-        </ScrollView>
+        <KeyboardAvoidingArea style={styles.flex}>
+          <ScrollView contentContainerStyle={styles.cityContent} keyboardShouldPersistTaps="handled">
+            <Text style={styles.headlineSm}>Qual é a sua cidade?</Text>
+            <SearchField value={query} onChangeText={setQuery} placeholder="digite sua cidade" />
+            <View style={styles.rows}>
+              {matches.map((c) => (
+                <ListRow key={`${c.city}|${c.state}`} title={`${c.city}, ${c.state}`} chevron onPress={() => onChooseCity(c)} />
+              ))}
+              {query.trim().length > 0 && matches.length === 0 ? (
+                <ListRow
+                  title={query.trim()}
+                  subtitle="ainda não estamos aqui"
+                  chevron
+                  onPress={() => onUseTypedCity(query.trim())}
+                />
+              ) : null}
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingArea>
       </StepFrame>
     );
   }
@@ -395,7 +394,9 @@ function OnboardingSteps() {
 
   return (
     <StepFrame key={step} direction={direction.current} reduceMotion={reduceMotion}>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {/* Com o KeyboardProvider (7f) a janela do Android deixa de redimensionar
+          sozinha, então o recuo vem da mesma área animada que a Raiz usa. */}
+      <KeyboardAvoidingArea style={styles.flex}>
         <View style={styles.headerWordmark}>
           <Text style={styles.wordmark}>poup</Text>
         </View>
@@ -434,7 +435,7 @@ function OnboardingSteps() {
             <TextLink label="Digitar outra cidade" onPress={() => setStep('city')} />
           </View>
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardAvoidingArea>
     </StepFrame>
   );
 }

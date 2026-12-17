@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { View, Text, TextInput, Pressable, ScrollView, Keyboard, Platform, Dimensions, StyleSheet } from 'react-native';
+import { View, Text, TextInput, Pressable, ScrollView, Keyboard, StyleSheet } from 'react-native';
+import Animated, { interpolate, useAnimatedStyle } from 'react-native-reanimated';
+import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fontFamily, typography, radii, spacing, targets, borderWidth, tabularNums } from '../constants/tokens';
 import { BlockLabel } from './block-label';
@@ -54,25 +56,13 @@ export function AcompanharSheet({
   const insets = useSafeAreaInsets();
   const [priceText, setPriceText] = useState('');
   const [fieldFocused, setFieldFocused] = useState(false);
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
 
-  // KeyboardAvoidingView não empurrou a folha dentro deste Modal (iOS 26,
-  // simulador: o teclado seguiu cobrindo os botões mesmo com behavior='padding').
-  // Mede o teclado direto e sobe a folha por padding no fundo. Só no iOS: no
-  // Android a janela do Modal já redimensiona (SOFT_INPUT_ADJUST_RESIZE), e
-  // somar padding contaria o teclado duas vezes.
-  useEffect(() => {
-    if (Platform.OS !== 'ios') return;
-    const show = Keyboard.addListener('keyboardWillChangeFrame', (e) => {
-      // Sobreposição real: frame fora da tela (ou teclado flutuante) dá 0.
-      setKeyboardHeight(Math.max(0, Dimensions.get('window').height - e.endCoordinates.screenY));
-    });
-    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardHeight(0));
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
+  // Com o teclado aberto ele cobre a área do indicador de início: o respiro de
+  // baixo vira o mesmo da folha sem teclado, sem um salto, acompanhando o
+  // progresso do teclado quadro a quadro.
+  const { progress } = useReanimatedKeyboardAnimation();
+  const extraBottom = Math.max(insets.bottom - spacing.xl, 0);
+  const bottomSpacer = useAnimatedStyle(() => ({ height: interpolate(progress.value, [0, 1], [extraBottom, 0]) }), [extraBottom]);
 
   useEffect(() => {
     if (!visible) return;
@@ -89,15 +79,15 @@ export function AcompanharSheet({
       visible={visible}
       onClose={onClose}
       onClosed={onClosed}
-      keyboardInset={keyboardHeight}
-      style={[styles.sheet, { paddingBottom: keyboardHeight > 0 ? spacing.xl : Math.max(insets.bottom, spacing.xl) }]}
+      keyboardAware
+      style={styles.sheet}
     >
       {/* O teclado decimal sobe por cima do Modal (que é uma janela nativa à
-          parte): sem o keyboardInset ele cobre os dois botões e o alvo digitado
-          nunca pode ser confirmado. O ScrollView encolhe o corpo em telas
-          pequenas e o toque fora do campo (fundo da folha) recolhe o teclado.
-          Alça + cabeçalho ficam fora dele: são a zona de arrasto, e arrastar
-          recolhe o teclado junto (7f). */}
+          parte): a base da folha fica presa à altura animada dele (7f), então
+          os dois botões nunca ficam atrás e nada pula quando o teclado termina.
+          O ScrollView encolhe o corpo em telas pequenas e o toque fora do campo
+          (fundo da folha) recolhe o teclado. Alça + cabeçalho ficam fora dele:
+          são a zona de arrasto, e arrastar recolhe o teclado junto (7f). */}
       <SheetDragZone>
         <View style={styles.dragZone}>
           <View style={styles.handle} />
@@ -119,6 +109,7 @@ export function AcompanharSheet({
                 value={priceText}
                 onChangeText={setPriceText}
                 keyboardType="decimal-pad"
+                autoFocus
                 placeholder="0,00"
                 placeholderTextColor={colors.absence}
                 selectionColor={colors.brand}
@@ -147,6 +138,7 @@ export function AcompanharSheet({
           </View>
         </Pressable>
       </ScrollView>
+      <Animated.View style={bottomSpacer} />
     </Sheet>
   );
 }
@@ -158,6 +150,7 @@ const styles = StyleSheet.create({
     borderTopRightRadius: radii.lg,
     paddingHorizontal: 20,
     paddingTop: spacing.sm,
+    paddingBottom: spacing.xl,
     flexShrink: 1,
   },
   body: {
