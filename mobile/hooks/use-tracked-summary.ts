@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import type { RawPriceEntry } from './use-search';
-import { nameVariants } from '@/lib/onboarding';
-import type { SizedSearchRow } from '@/lib/raiz';
+import { loadOnboarding, nameVariants } from '@/lib/onboarding';
+import { raizFromDevice, type SizedSearchRow } from '@/lib/raiz';
+import { getCached, setCache } from '@/lib/cache';
 import { loadTrackedSummary, GENERIC_CANDIDATE_LIMIT, type TrackedRecordWithProduct } from '@/lib/tracked-summary';
 
 export interface TrackedRow {
   key: string; // tracked_items.id — stable for list keys
+  // Name known without prices (see trackedItemName): what the loading Raiz
+  // shows from the device's last saved summary.
+  itemName: string;
   // The resolved product to open on tap ("toque abre a Resposta desse
   // produto", decisões.md's item genérico rule). Null only while a generic
   // item's category search hasn't resolved a winner yet — key is never a
@@ -28,6 +32,8 @@ export interface TrackedRow {
 // create a user.
 // `enabled` holds the read until the onboarding sync has settled; `refreshKey`
 // re-reads (Raiz bumps it on focus, so a removal in Ajustes shows up).
+const SAVED_KEY = 'raiz-summary';
+
 export function useTrackedSummary(userLat: number, userLng: number, enabled: boolean, refreshKey: number) {
   const [rows, setRows] = useState<TrackedRow[]>([]);
   // Loading is derived from "which request has settled", not a flag set inside
@@ -37,6 +43,24 @@ export function useTrackedSummary(userLat: number, userLng: number, enabled: boo
   const [settledKey, setSettledKey] = useState<string | null>(null);
   const [hasError, setHasError] = useState(false);
   const isLoading = !enabled || settledKey !== requestKey;
+  // Item names for the loading skeleton (prancha 5a), from the device.
+  const [localNames, setLocalNames] = useState<string[]>([]);
+  const settledOnce = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const [saved, onboarding] = await Promise.all([getCached<TrackedRow[]>(SAVED_KEY), loadOnboarding()]);
+      if (cancelled) return;
+      const local = raizFromDevice(saved, onboarding?.items ?? null, Date.now());
+      setLocalNames(local.names);
+      // Never over an answer the network already gave.
+      if (local.rows && !settledOnce.current) setRows(local.rows);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!enabled) return;
@@ -99,7 +123,11 @@ export function useTrackedSummary(userLat: number, userLng: number, enabled: boo
       });
       if (cancelled) return;
       // A failed read keeps whatever was shown instead of falling to "dia zero".
-      if (result.ok) setRows(result.rows);
+      if (result.ok) {
+        setRows(result.rows);
+        setCache(SAVED_KEY, result.rows);
+      }
+      settledOnce.current = true;
       setHasError(!result.ok);
       setSettledKey(requestKey);
     })();
@@ -109,5 +137,5 @@ export function useTrackedSummary(userLat: number, userLng: number, enabled: boo
     };
   }, [enabled, refreshKey, userLat, userLng, requestKey]);
 
-  return { rows, isLoading, hasError };
+  return { rows, isLoading, hasError, localNames };
 }

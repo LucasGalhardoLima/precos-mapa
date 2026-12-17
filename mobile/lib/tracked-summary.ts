@@ -26,6 +26,23 @@ export interface SummaryFetchers {
   genericSearch(label: string, size: SizeFilter | null): Promise<SizedSearchRow[]>;
 }
 
+// The row's name before any price is known (Raiz loading, prancha 5a): an
+// item-product shows its own name and size; a generic item shows category +
+// default size and no brand, since the brand depends on today's winner.
+export function trackedItemName(rec: TrackedRecordWithProduct): string {
+  if (rec.product_id) {
+    const p = rec.products;
+    if (!p) return '';
+    const size = p.size_value != null && p.size_unit ? formatSize(p.size_value, p.size_unit) : null;
+    return withSize(displayProductName(p.name, size), size);
+  }
+  return withSize(rec.category_label ?? '', rec.category_size);
+}
+
+function withSize(name: string, size: string | null): string {
+  return size ? `${name} · ${size}` : name;
+}
+
 export async function resolveTrackedRow(rec: TrackedRecordWithProduct, fetch: SummaryFetchers): Promise<TrackedRow> {
   if (rec.product_id) {
     const prices = await fetch.productPrices(rec.product_id);
@@ -36,6 +53,7 @@ export async function resolveTrackedRow(rec: TrackedRecordWithProduct, fetch: Su
     const size = p && p.size_value != null && p.size_unit ? formatSize(p.size_value, p.size_unit) : null;
     return {
       key: rec.id,
+      itemName: trackedItemName(rec),
       productId: rec.product_id,
       name: p ? displayProductName(p.name, size) : '',
       size,
@@ -49,11 +67,12 @@ export async function resolveTrackedRow(rec: TrackedRecordWithProduct, fetch: Su
   const size = parseDefaultSize(rec.category_size ?? '');
   const rawRow = pickGenericWinner(await fetch.genericSearch(label, size), label, size);
   if (!rawRow) {
-    return { key: rec.id, productId: null, name: label, size: rec.category_size, hasPriceToday: false, priceLabel: '—', winnerStoreName: null };
+    return { key: rec.id, itemName: trackedItemName(rec), productId: null, name: label, size: rec.category_size, hasPriceToday: false, priceLabel: '—', winnerStoreName: null };
   }
   const result = mapSearchRow(rawRow);
   return {
     key: rec.id,
+    itemName: trackedItemName(rec),
     productId: result.productId,
     name: result.name,
     // Not the category's default size here: the resolved product is whichever
@@ -90,6 +109,7 @@ export async function loadTrackedSummary(deps: SummaryDeps): Promise<SummaryResu
       resolveTrackedRow(rec, deps).catch(
         (): TrackedRow => ({
           key: rec.id,
+          itemName: trackedItemName(rec),
           productId: rec.product_id,
           name: rec.products ? displayProductName(rec.products.name, null) : (rec.category_label ?? ''),
           size: null,

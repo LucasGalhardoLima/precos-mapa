@@ -30,9 +30,10 @@
       }
     },
     "android": {
+      "predictiveBackGestureEnabled": false,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#ffffff"
+        "backgroundColor": "#0E7F6F"
       },
       "googleServicesFile": "./google-services.json",
       "package": "com.poup.consumer",
@@ -56,7 +57,7 @@
         "expo-notifications",
         {
           "icon": "./assets/notification-icon.png",
-          "color": "#16a34a"
+          "color": "#0E7F6F"
         }
       ],
       "expo-secure-store",
@@ -98,8 +99,8 @@
         {
           "image": "./assets/splash-icon.png",
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff",
-          "imageWidth": 200
+          "backgroundColor": "#F2F5F4",
+          "imageWidth": 160
         }
       ]
     ],

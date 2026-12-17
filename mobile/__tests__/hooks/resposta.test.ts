@@ -535,6 +535,21 @@ describe('buildRespostaView — "aqui" é a mesma rede de Ajustes (universo = to
     expect(view.whereRows.filter((r) => r.isHere)).toHaveLength(1);
   });
 
+  // Lucas, 2026-12-17: "você está aqui" é sobre o LOCAL, não sobre o produto.
+  // O mercado onde a pessoa está continua marcado (e com "trocar ›") mesmo
+  // quando ele não tem preço deste produto; senão a Resposta fica sem como
+  // trocar de mercado justamente quando o escolhido não vende o item.
+  it('reports the "aqui" chain as absent when it has no price row, so the screen can still show it and "trocar"', () => {
+    const view = buildRespostaView(product(), rowsWithoutAmarelinha, NOW, hereFromStores(null));
+    expect(view.hereAbsent).toBe('Amarelinha');
+  });
+
+  it('has no absent "aqui" when the chain has a price row, or when there is no location', () => {
+    const withRow = [...rowsWithoutAmarelinha, row({ store_id: 's-amar', store_name: 'Amarelinha Loja 17', price: 26.0, distance_km: 0.4 })];
+    expect(buildRespostaView(product(), withRow, NOW, 'Amarelinha').hereAbsent).toBeNull();
+    expect(buildRespostaView(product(), rowsWithoutAmarelinha, NOW, null).hereAbsent).toBeNull();
+  });
+
   it('keeps the per-chain distance from the priced rows (nearest branch WITH a price)', () => {
     const view = buildRespostaView(product(), rowsWithoutAmarelinha, NOW, hereFromStores(null));
     expect(view.whereRows.find((r) => r.chainLabel === 'Jaú Serve')?.distanceKm).toBe(1.2);

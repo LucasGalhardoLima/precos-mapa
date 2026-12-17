@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, Linking } from 'react-native';
+import { View, Text, StyleSheet, Linking } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Camera, useCameraDevice, useCameraPermission, useCodeScanner } from 'react-native-vision-camera';
-import Animated, { useSharedValue, useAnimatedStyle, withRepeat, withTiming, Easing } from 'react-native-reanimated';
-import { colors, fontFamily, typography, radii, spacing, targets, borderWidth, tabularNums } from '../constants/tokens';
+import Animated, { useSharedValue, useAnimatedStyle, withRepeat, withTiming, Easing, runOnJS } from 'react-native-reanimated';
+import { colors, dark, fontFamily, typography, radii, spacing, targets, borderWidth, tabularNums } from '../constants/tokens';
+import { ease, motion } from '../constants/motion';
+import { useReduceMotion } from '../hooks/use-reduce-motion';
 import { FilledButton } from '../components/filled-button';
 import { TextLink } from '../components/text-link';
+import { PressableFeedback } from '../components/pressable-feedback';
 import { Provenance } from '../components/provenance';
 import { triggerNotification } from '../hooks/use-haptics';
 import { useAnalytics } from '../hooks/use-analytics';
@@ -15,9 +18,12 @@ import { useMarketFreshness, MATAO_CHAIN_COUNT } from '../hooks/use-market-fresh
 import { useScanLookup } from '../hooks/use-scan-lookup';
 import { shouldProcessScan, resolveScanSurface, type ScanGateState, type ScanPhase } from '../lib/scan';
 import { searchFieldRef } from '../lib/search-focus';
+import { VIA_SCAN } from '../lib/transitions';
 
 const FRAME_SIZE = 260;
-const READ_PAUSE_MS = 300; // "moldura fecha em verde ~300 ms" before navigating
+const CORNER_SIZE = 32;
+const FRAME_STROKE = 3;
+const FRAME_RADIUS = 8;
 
 type Phase = ScanPhase;
 
@@ -97,20 +103,24 @@ export default function ScanScreen() {
       if (!shouldProcessScan(code, gateRef.current, now)) return;
       gateRef.current = { lastCode: code, lastReadAt: now };
 
+      // 7b: vibração de sucesso no instante da leitura; a moldura fecha e segura
+      // até motion.confirma contado daqui, não do fim da consulta.
       setPhase('reading');
       triggerNotification();
 
       const result = await lookup(code);
       track('scan_read', { productId: result.status === 'hit' ? result.productId : undefined, metadata: { ean: code, result: result.status } });
+      const hold = Math.max(0, motion.confirma - (Date.now() - now));
 
       if (result.status === 'hit') {
-        setTimeout(() => router.replace(`/product/${result.productId}`), READ_PAUSE_MS);
+        // replace, não push: a pilha fica Raiz → Resposta, nunca Raiz → Scanner → Resposta (6c).
+        setTimeout(() => router.replace({ pathname: '/product/[id]', params: { id: result.productId, via: VIA_SCAN } }), hold);
       } else {
         track('scan_unknown_ean', { metadata: { ean: code } });
         setTimeout(() => {
           setUnknownEan(code);
           setPhase('unknown');
-        }, READ_PAUSE_MS);
+        }, hold);
       }
     },
     [lookup, router, track, setPhase],
@@ -146,9 +156,9 @@ export default function ScanScreen() {
       <View style={styles.scrim} pointerEvents="none" />
 
       <View style={[styles.topBar, { paddingTop: insets.top + spacing.sm }]}>
-        <Pressable onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Fechar" hitSlop={8} style={styles.closeTarget}>
+        <PressableFeedback feedback="link" onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Fechar" hitSlop={8} style={styles.closeTarget}>
           <Text style={styles.closeLabel}>fechar</Text>
-        </Pressable>
+        </PressableFeedback>
       </View>
 
       <View style={styles.center}>
@@ -172,7 +182,11 @@ export default function ScanScreen() {
 }
 
 function ScanFrame({ state }: { state: 'idle' | 'success' | 'muted' }) {
+  const reduce = useReduceMotion();
   const translateY = useSharedValue(0);
+  // 0 = cantos de leitura, 1 = cantos que se encontram no meio de cada lado.
+  const grow = useSharedValue(0);
+  const [closed, setClosed] = useState(false);
 
   useEffect(() => {
     if (state !== 'idle') return;
@@ -180,20 +194,51 @@ function ScanFrame({ state }: { state: 'idle' | 'success' | 'muted' }) {
     translateY.value = withRepeat(withTiming(FRAME_SIZE - 20, { duration: 1600, easing: Easing.inOut(Easing.ease) }), -1, true);
   }, [state, translateY]);
 
+  // 7b: os 4 cantos crescem juntos em 150 ms (ease.entrada, a exceção da
+  // prancha 9a); só então fundo claro e brilho entram em corte seco. Com
+  // "Reduzir movimento" a moldura inteira entra em corte seco no instante.
+  useEffect(() => {
+    if (state !== 'success') {
+      grow.value = 0;
+      setClosed(false);
+      return;
+    }
+    if (reduce) {
+      grow.value = 1;
+      setClosed(true);
+      return;
+    }
+    grow.value = withTiming(1, { duration: motion.saida.duration, easing: ease.entrada }, (done) => {
+      if (done) runOnJS(setClosed)(true);
+    });
+    // Lido no instante da leitura; trocar o ajuste no meio não refaz a moldura.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, grow]);
+
   const laserStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: translateY.value }],
   }));
+  const cornerStyle = useAnimatedStyle(() => {
+    const size = CORNER_SIZE + (FRAME_SIZE / 2 - CORNER_SIZE) * grow.value;
+    return { width: size, height: size };
+  });
 
-  const cornerColor = state === 'muted' ? colors.absence : colors.brand;
+  // Lendo: cantos #12A08C; a partir da leitura, #7FD9C8.
+  const cornerColor = state === 'muted' ? colors.absence : state === 'success' ? colors.laser : colors.brand;
 
   return (
     <View style={styles.frame}>
-      <View style={[styles.corner, styles.cornerTL, { borderColor: cornerColor }]} />
-      <View style={[styles.corner, styles.cornerTR, { borderColor: cornerColor }]} />
-      <View style={[styles.corner, styles.cornerBL, { borderColor: cornerColor }]} />
-      <View style={[styles.corner, styles.cornerBR, { borderColor: cornerColor }]} />
+      {closed ? (
+        <View style={styles.frameClosed} />
+      ) : (
+        <>
+          <Animated.View style={[styles.corner, styles.cornerTL, { borderColor: cornerColor }, cornerStyle]} />
+          <Animated.View style={[styles.corner, styles.cornerTR, { borderColor: cornerColor }, cornerStyle]} />
+          <Animated.View style={[styles.corner, styles.cornerBL, { borderColor: cornerColor }, cornerStyle]} />
+          <Animated.View style={[styles.corner, styles.cornerBR, { borderColor: cornerColor }, cornerStyle]} />
+        </>
+      )}
       {state === 'idle' && <Animated.View style={[styles.laser, laserStyle]} />}
-      {state === 'success' && <View style={styles.frameClosed} />}
     </View>
   );
 }
@@ -242,7 +287,7 @@ function UnknownCard({
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: colors.ink, // superfície escura — só o scanner (CLAUDE.md)
+    backgroundColor: dark.bg, // superfície escura — só o scanner (CLAUDE.md, prancha 9a)
   },
   scrim: {
     position: 'absolute',
@@ -250,7 +295,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: colors.ink,
+    backgroundColor: dark.bg,
     opacity: 0.25,
   },
   topBar: {
@@ -286,13 +331,13 @@ const styles = StyleSheet.create({
   },
   corner: {
     position: 'absolute',
-    width: 32,
-    height: 32,
+    width: CORNER_SIZE,
+    height: CORNER_SIZE,
   },
-  cornerTL: { top: 0, left: 0, borderTopWidth: 3, borderLeftWidth: 3, borderTopLeftRadius: 8 },
-  cornerTR: { top: 0, right: 0, borderTopWidth: 3, borderRightWidth: 3, borderTopRightRadius: 8 },
-  cornerBL: { bottom: 0, left: 0, borderBottomWidth: 3, borderLeftWidth: 3, borderBottomLeftRadius: 8 },
-  cornerBR: { bottom: 0, right: 0, borderBottomWidth: 3, borderRightWidth: 3, borderBottomRightRadius: 8 },
+  cornerTL: { top: 0, left: 0, borderTopWidth: FRAME_STROKE, borderLeftWidth: FRAME_STROKE, borderTopLeftRadius: FRAME_RADIUS },
+  cornerTR: { top: 0, right: 0, borderTopWidth: FRAME_STROKE, borderRightWidth: FRAME_STROKE, borderTopRightRadius: FRAME_RADIUS },
+  cornerBL: { bottom: 0, left: 0, borderBottomWidth: FRAME_STROKE, borderLeftWidth: FRAME_STROKE, borderBottomLeftRadius: FRAME_RADIUS },
+  cornerBR: { bottom: 0, right: 0, borderBottomWidth: FRAME_STROKE, borderRightWidth: FRAME_STROKE, borderBottomRightRadius: FRAME_RADIUS },
   laser: {
     position: 'absolute',
     left: 10,
@@ -302,15 +347,19 @@ const styles = StyleSheet.create({
     backgroundColor: colors.laser,
     borderRadius: 1,
   },
+  // Moldura inteira (7b, 150–300 ms): fundo claro e brilho do verde sobre
+  // escuro, valores do arquivo-fonte da prancha.
   frameClosed: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
     bottom: 0,
-    borderWidth: 3,
-    borderColor: colors.brand,
-    borderRadius: 8,
+    borderWidth: FRAME_STROKE,
+    borderColor: colors.laser,
+    borderRadius: FRAME_RADIUS,
+    backgroundColor: 'rgba(127,217,200,0.14)',
+    boxShadow: '0 0 24px rgba(127,217,200,0.55)',
   },
   bottomLinks: {
     alignItems: 'center',

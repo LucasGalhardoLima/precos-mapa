@@ -92,11 +92,14 @@ interface UseSearchParams {
 
 export type SearchOutcome = { results: SearchResult[]; error: null } | { results: []; error: Error };
 
-const RETRY_DELAY_MS = 400;
+// Duas repetições silenciosas (400 ms, depois 1,2 s). Medido em 2026-12-17: a RPC
+// fria devolveu HTTP 500 em ~4 s e a chamada seguinte, 200 em ~2 s; uma só
+// repetição ainda mostrava "Sem conexão" com a rede boa.
+const RETRY_DELAYS_MS = [400, 1200];
 
 // Never throws. A failed attempt (dropped request, 5xx, statement timeout, or a
-// rejected promise) is retried once after a short pause, silently: "Sem conexão"
-// only appears if the second attempt fails too. Before this, one transient blip
+// rejected promise) is retried twice after short pauses, silently: "Sem conexão"
+// only appears if every attempt fails. Before this, one transient blip
 // showed the offline state with the network fine, and a rejection left the
 // screen on "searching" forever. All errors are retried alike — the RPC is a
 // read-only, idempotent search, so a retry is harmless even for a real 4xx.
@@ -116,11 +119,14 @@ export async function runSearch(
     }
   };
 
-  const first = await attempt();
-  if (!first.error || opts.isCancelled?.()) return first;
-  await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
-  if (opts.isCancelled?.()) return first;
-  return attempt();
+  let last = await attempt();
+  for (const delay of RETRY_DELAYS_MS) {
+    if (!last.error || opts.isCancelled?.()) return last;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    if (opts.isCancelled?.()) return last;
+    last = await attempt();
+  }
+  return last;
 }
 
 // Powers Resultado (esboços 5a–5c) via search_products_with_prices. 200ms
@@ -128,24 +134,26 @@ export async function runSearch(
 // return '[]' server-side).
 export function useSearch({ query, userLat, userLng, pageSize = 30 }: UseSearchParams) {
   const [results, setResults] = useState<SearchResult[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((a) => a + 1), []);
 
+  const trimmed = query.trim();
+  // Searching is derived from "which request has settled", not a flag set in
+  // the effect: the prancha 5e clock (old rows for 300 ms, then skeleton) must
+  // start in the very render the text changes, and the first render of a new
+  // query must not read as "settled, nothing found" for a frame.
+  const requestKey = trimmed.length >= 2 ? `${trimmed}|${userLat}|${userLng}|${pageSize}|${attempt}` : null;
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const isSearching = requestKey !== null && settledKey !== requestKey;
+
   useEffect(() => {
-    const trimmed = query.trim();
     if (trimmed.length < 2) {
       setResults([]);
-      setIsSearching(false);
       setError(null);
       return;
     }
 
-    setIsSearching(true);
-    // A new query (or "tentar de novo") must not keep showing the previous
-    // query's "Sem conexão" while its own request is in flight.
-    setError(null);
     let cancelled = false;
 
     const timer = setTimeout(async () => {
@@ -163,14 +171,23 @@ export function useSearch({ query, userLat, userLng, pageSize = 30 }: UseSearchP
 
       setError(outcome.error);
       setResults(outcome.results);
-      setIsSearching(false);
+      setSettledKey(requestKey);
     }, 200);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, userLat, userLng, pageSize, attempt]);
+  }, [trimmed, userLat, userLng, pageSize, attempt, requestKey]);
 
-  return { results, isSearching, error, retry };
+  return {
+    // Old rows stay while the next search runs (prancha 5e); a query too short
+    // to search shows none.
+    results: requestKey ? results : [],
+    isSearching,
+    // A new query (or "tentar de novo") must not keep showing the previous
+    // query's "Sem conexão" while its own request is in flight.
+    error: isSearching ? null : error,
+    retry,
+  };
 }

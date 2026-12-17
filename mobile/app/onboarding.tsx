@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, Pressable, KeyboardAvoidingView, Platform, Linking, StyleSheet } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { View, Text, ScrollView, Pressable, Linking, StyleSheet, BackHandler } from 'react-native';
+import Animated, { FadeIn, FadeOut, LayoutAnimationConfig, ReduceMotion, SlideInLeft, SlideInRight } from 'react-native-reanimated';
 import { X } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -10,9 +11,14 @@ import { ListRow } from '../components/list-row';
 import { SearchField } from '../components/search-field';
 import { Chip } from '../components/chip';
 import { BackLink } from '../components/back-link';
+import { KeyboardAvoidingArea } from '../components/keyboard-avoiding-area';
 import { TextField } from '../components/text-field';
 import { ProductSheet } from '../components/product-sheet';
+import { useFirstScreenReady } from '../components/first-screen-reveal';
 import { PoupMark } from '../components/poup-mark';
+import { motion } from '../constants/motion';
+import { useReduceMotion } from '../hooks/use-reduce-motion';
+import { NATIVE_PUSH_MS, previousStep, stepDirection } from '../lib/transitions';
 import { useLocation } from '../hooks/use-location';
 import { useCities } from '../hooks/use-cities';
 import { useAnalytics } from '../hooks/use-analytics';
@@ -49,7 +55,37 @@ const SYNC_WAIT_MS = 8000;
 
 type Step = 'location' | 'city' | 'items' | 'outside';
 
+// A primeira montagem da tela não anima os passos: quem a anima é a passagem do
+// splash (4c), que sai quando o passo 1 desenha.
 export default function Onboarding() {
+  const firstScreenReady = useFirstScreenReady();
+  return (
+    <View style={styles.flex} onLayout={firstScreenReady}>
+      <LayoutAnimationConfig skipEntering>
+        <OnboardingSteps />
+      </LayoutAnimationConfig>
+    </View>
+  );
+}
+
+// 6e: passo 1 → 2 é "empilhar lateral", mas os passos moram numa rota só e não
+// na pilha nativa, então o empilhar é emulado aqui: o passo novo entra por cima
+// (da direita; da esquerda ao voltar) e o antigo fica por baixo até ser coberto.
+// Com "Reduzir movimento" vira aparecer suave de 200 ms.
+function StepFrame({ direction, reduceMotion, children }: { direction: 'forward' | 'back'; reduceMotion: boolean; children: ReactNode }) {
+  const holdMs = reduceMotion ? motion.suave.duration : NATIVE_PUSH_MS;
+  const entering = reduceMotion
+    ? FadeIn.duration(motion.suave.duration).easing(motion.suave.easing).reduceMotion(ReduceMotion.Never)
+    : (direction === 'back' ? SlideInLeft : SlideInRight).duration(NATIVE_PUSH_MS).reduceMotion(ReduceMotion.Never);
+  const exiting = FadeOut.delay(holdMs).duration(1).reduceMotion(ReduceMotion.Never);
+  return (
+    <Animated.View style={styles.frame} entering={entering} exiting={exiting}>
+      <SafeAreaView style={styles.screen}>{children}</SafeAreaView>
+    </Animated.View>
+  );
+}
+
+function OnboardingSteps() {
   const router = useRouter();
   const { track, trackScreen } = useAnalytics();
   // autoRequest: false — the system dialog must only follow the tap below.
@@ -57,6 +93,25 @@ export default function Onboarding() {
   const { cities, isLoading: citiesLoading } = useCities();
 
   const [step, setStep] = useState<Step>('location');
+  const reduceMotion = useReduceMotion();
+  const lastStep = useRef<Step>(step);
+  const direction = useRef<'forward' | 'back'>('forward');
+  if (lastStep.current !== step) {
+    direction.current = stepDirection(lastStep.current, step);
+    lastStep.current = step;
+  }
+
+  // 2 → 1 é permitido (6e): o voltar do Android desfaz o passo. No passo 1 não
+  // há para onde voltar e o sistema sai do app.
+  useEffect(() => {
+    const back = previousStep(step);
+    if (!back) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setStep(back);
+      return true;
+    });
+    return () => sub.remove();
+  }, [step]);
   const [area, setArea] = useState<OnboardingArea>('covered');
   const [outsideCity, setOutsideCity] = useState('');
   const [query, setQuery] = useState('');
@@ -224,7 +279,7 @@ export default function Onboarding() {
 
   if (step === 'location') {
     return (
-      <SafeAreaView style={styles.screen}>
+      <StepFrame key={step} direction={direction.current} reduceMotion={reduceMotion}>
         <View style={styles.headerEmpty} />
         <View style={styles.locationBody}>
           <View style={styles.markArea}>
@@ -243,44 +298,42 @@ export default function Onboarding() {
           </View>
           <Text style={styles.footnote}>Só a cidade e o mercado mais perto. Sem cadastro.</Text>
         </View>
-      </SafeAreaView>
+      </StepFrame>
     );
   }
 
   if (step === 'city') {
     return (
-      <SafeAreaView style={styles.screen}>
+      <StepFrame key={step} direction={direction.current} reduceMotion={reduceMotion}>
         <View style={styles.headerBack}>
           <BackLink onPress={() => setStep('location')} />
         </View>
-        <ScrollView
-          contentContainerStyle={styles.cityContent}
-          keyboardShouldPersistTaps="handled"
-          automaticallyAdjustKeyboardInsets
-        >
-          <Text style={styles.headlineSm}>Qual é a sua cidade?</Text>
-          <SearchField value={query} onChangeText={setQuery} placeholder="digite sua cidade" />
-          <View style={styles.rows}>
-            {matches.map((c) => (
-              <ListRow key={`${c.city}|${c.state}`} title={`${c.city}, ${c.state}`} chevron onPress={() => onChooseCity(c)} />
-            ))}
-            {query.trim().length > 0 && matches.length === 0 ? (
-              <ListRow
-                title={query.trim()}
-                subtitle="ainda não estamos aqui"
-                chevron
-                onPress={() => onUseTypedCity(query.trim())}
-              />
-            ) : null}
-          </View>
-        </ScrollView>
-      </SafeAreaView>
+        <KeyboardAvoidingArea style={styles.flex}>
+          <ScrollView contentContainerStyle={styles.cityContent} keyboardShouldPersistTaps="handled">
+            <Text style={styles.headlineSm}>Qual é a sua cidade?</Text>
+            <SearchField value={query} onChangeText={setQuery} placeholder="digite sua cidade" />
+            <View style={styles.rows}>
+              {matches.map((c) => (
+                <ListRow key={`${c.city}|${c.state}`} title={`${c.city}, ${c.state}`} chevron onPress={() => onChooseCity(c)} />
+              ))}
+              {query.trim().length > 0 && matches.length === 0 ? (
+                <ListRow
+                  title={query.trim()}
+                  subtitle="ainda não estamos aqui"
+                  chevron
+                  onPress={() => onUseTypedCity(query.trim())}
+                />
+              ) : null}
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingArea>
+      </StepFrame>
     );
   }
 
   if (step === 'items') {
     return (
-      <SafeAreaView style={styles.screen}>
+      <StepFrame key={step} direction={direction.current} reduceMotion={reduceMotion}>
         <View style={styles.headerSplit}>
           <Text style={styles.wordmark}>poup</Text>
           <TextLink label="Buscar agora" onPress={() => finish(true)} />
@@ -340,13 +393,15 @@ export default function Onboarding() {
           <FilledButton label={ctaLabel(selectedItems.length)} onPress={() => finish(false)} />
         </View>
         <ProductSheet visible={sheetOpen} item={sheetItem} onClose={() => setSheetOpen(false)} onPick={onPickProduct} />
-      </SafeAreaView>
+      </StepFrame>
     );
   }
 
   return (
-    <SafeAreaView style={styles.screen}>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <StepFrame key={step} direction={direction.current} reduceMotion={reduceMotion}>
+      {/* Com o KeyboardProvider (7f) a janela do Android deixa de redimensionar
+          sozinha, então o recuo vem da mesma área animada que a Raiz usa. */}
+      <KeyboardAvoidingArea style={styles.flex}>
         <View style={styles.headerWordmark}>
           <Text style={styles.wordmark}>poup</Text>
         </View>
@@ -385,14 +440,22 @@ export default function Onboarding() {
             <TextLink label="Digitar outra cidade" onPress={() => setStep('city')} />
           </View>
         </View>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+      </KeyboardAvoidingArea>
+    </StepFrame>
   );
 }
 
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
+    backgroundColor: colors.background,
+  },
+  frame: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     backgroundColor: colors.background,
   },
   flex: {

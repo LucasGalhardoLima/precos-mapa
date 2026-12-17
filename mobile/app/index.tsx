@@ -1,13 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, Pressable, Linking } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Pressable, Linking, BackHandler, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import Animated from 'react-native-reanimated';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Settings, ScanLine } from 'lucide-react-native';
 import { colors, fontFamily, typography, spacing, targets, radii } from '../constants/tokens';
 import { SearchField } from '../components/search-field';
 import { ListRow } from '../components/list-row';
+import { PressableFeedback } from '../components/pressable-feedback';
 import { FilledButton } from '../components/filled-button';
 import { TextLink } from '../components/text-link';
+import { SkeletonBar, SkeletonRow, SkeletonRows } from '../components/skeleton';
+import { FadeInContent } from '../components/fade-in-content';
+import { SwapLayer } from '../components/swap-layer';
+import { KeyboardAvoidingArea } from '../components/keyboard-avoiding-area';
+import { useFirstScreenReady } from '../components/first-screen-reveal';
+import { appear, vanish } from '../components/motion-presets';
+import { useLoadPhase, type LoadPhase } from '../hooks/use-load-phase';
+import { useReveal } from '../hooks/use-reveal';
+import { wait } from '../constants/motion';
 import { useLocation } from '../hooks/use-location';
 import { useSearch, formatBRL } from '../hooks/use-search';
 import { useTrackedSummary } from '../hooks/use-tracked-summary';
@@ -19,14 +30,16 @@ import { syncWithin } from '../lib/onboarding-sync';
 import { supabaseSyncDeps } from '../lib/onboarding-sync-deps';
 import { computeTitlePhrase, raizBodyState, type RaizBodyState, type TitlePhrase } from '../lib/raiz';
 import { searchFieldRef } from '../lib/search-focus';
+import { keyboardDismissMode } from '../lib/keyboard';
+import { resultadoSwap, shouldClearSearchOnBack } from '../lib/transitions';
 
 const RAIZ_TETO = 4;
-const SYNC_WAIT_MS = 8000;
 const RESULTADO_TETO_TECLADO = 5;
 const RESULTADO_TETO_SEM_TECLADO = 8;
 
 export default function RaizScreen() {
   const router = useRouter();
+  const firstScreenReady = useFirstScreenReady();
   const { trackScreen, trackSearch } = useAnalytics();
   const { latitude, longitude } = useLocation({ autoRequest: false });
 
@@ -45,7 +58,7 @@ export default function RaizScreen() {
   const [syncFailed, setSyncFailed] = useState(false);
 
   const runSync = useCallback(async (isCancelled: () => boolean) => {
-    const outcome = await syncWithin(supabaseSyncDeps, SYNC_WAIT_MS);
+    const outcome = await syncWithin(supabaseSyncDeps, wait.offline);
     if (isCancelled()) return;
     setSyncFailed(outcome === 'failed');
     setSyncSettled(true);
@@ -87,7 +100,14 @@ export default function RaizScreen() {
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const resultadoActive = query.trim().length >= 2;
 
-  const { rows: trackedRows, isLoading: trackedLoading, hasError: trackedError } = useTrackedSummary(latitude, longitude, syncSettled, refreshKey);
+  const {
+    rows: trackedRows,
+    isLoading: trackedLoading,
+    hasError: trackedError,
+    localNames,
+  } = useTrackedSummary(latitude, longitude, syncSettled, refreshKey);
+  const bodyState = raizBodyState({ rowCount: trackedRows.length, isLoading: trackedLoading, syncFailed, readFailed: trackedError });
+  const raizLoad = useLoadPhase(bodyState === 'loading');
   const freshCount = useMarketFreshness();
 
   const { results, isSearching, error: searchError, retry: retrySearch } = useSearch({
@@ -95,6 +115,14 @@ export default function RaizScreen() {
     userLat: latitude,
     userLng: longitude,
   });
+  const searchLoad = useLoadPhase(isSearching, wait.staleRowsInSearch);
+  // 0–300 ms of a search change nothing (prancha 5e). Before the first answer
+  // of this search session that means Raiz stays as it was; once Resultado has
+  // shown something, Resultado keeps it (old rows, or a blank body).
+  const searchWaiting = isSearching && searchLoad.phase === 'waiting';
+  const [resultadoShown, setResultadoShown] = useState(false);
+  const showResultado = resultadoActive && (resultadoShown || !searchWaiting);
+  if (showResultado !== resultadoShown) setResultadoShown(showResultado);
 
   useEffect(() => {
     if (!resultadoActive || isSearching || searchError) return;
@@ -111,63 +139,92 @@ export default function RaizScreen() {
 
   const cap = keyboardVisible ? RESULTADO_TETO_TECLADO : RESULTADO_TETO_SEM_TECLADO;
   const [expanded, setExpanded] = useState(false);
+  const { linkLeaving, revealFrom, reveal } = useReveal(() => setExpanded(true));
   const visibleResults = expanded ? results : results.slice(0, cap);
   const hasMore = !expanded && results.length > cap;
 
   const titlePhrase = useMemo(() => computeTitlePhrase(trackedRows), [trackedRows]);
 
+  // Android voltar com Resultado aberto limpa a busca (6g); sem Resultado o
+  // evento segue e o segundo voltar sai do app. Só enquanto a Raiz está em foco:
+  // com a Resposta por cima, o voltar é dela.
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+        if (!shouldClearSearchOnBack(resultadoActive)) return false;
+        setQuery('');
+        return true;
+      });
+      return () => sub.remove();
+    }, [resultadoActive]),
+  );
+  const swap = resultadoSwap(isSearching);
+
   if (!checkedOnboarding) return null;
 
   return (
-    <SafeAreaView style={styles.screen}>
+    // O splash sai quando a Raiz desenha (4c); no primeiro uso quem o tira é o Onboarding.
+    <SafeAreaView style={styles.screen} onLayout={firstScreenReady}>
       <Header router={router} />
-      {resultadoActive ? (
-        <>
-          <SearchHeader
-            query={query}
-            onChangeText={setQuery}
-            onFocus={() => setKeyboardVisible(true)}
-            onBlur={() => setKeyboardVisible(false)}
-            onScan={() => router.push('/scan')}
-          />
-          <ResultadoBody
-            query={query}
-            results={visibleResults}
-            totalCount={results.length}
-            isSearching={isSearching}
-            hasMore={hasMore}
-            onVerMais={() => setExpanded(true)}
-            onProductPress={(id) => router.push(`/product/${id}`)}
-            onBuscarSoPrimeira={() => setQuery(query.trim().split(/\s+/)[0] ?? '')}
-            onScan={() => router.push('/scan')}
-            onOffline={!!searchError}
-            onRetry={retrySearch}
-          />
-        </>
-      ) : (
-        <>
-          <SearchHeader
-            query={query}
-            onChangeText={setQuery}
-            onFocus={() => setKeyboardVisible(true)}
-            onBlur={() => setKeyboardVisible(false)}
-            onScan={() => router.push('/scan')}
-          />
-          <RaizBody
-            trackedRows={trackedRows}
-            bodyState={raizBodyState({ rowCount: trackedRows.length, isLoading: trackedLoading, syncFailed, readFailed: trackedError })}
-            onRetry={retryRaiz}
-            onScanPress={() => router.push('/scan')}
-            titlePhrase={titlePhrase}
-            freshCount={freshCount}
-            onProductPress={(id) => router.push(`/product/${id}`)}
-            // "ver todos" para itens acompanhados: no dedicated all-items
-            // screen exists — Ajustes (7a) lists the same tracked_items with
-            // its own teto+"ver todos".
-            onVerTodos={() => router.push('/settings')}
-          />
-        </>
-      )}
+      {/* O topo (marca, busca, Escanear) é fixo; só a área de baixo troca (6g). */}
+      <SearchHeader
+        query={query}
+        onChangeText={setQuery}
+        onFocus={() => setKeyboardVisible(true)}
+        onBlur={() => setKeyboardVisible(false)}
+        onScan={() => router.push('/scan')}
+      />
+      {/* A área de baixo encolhe com o teclado (7f); a lista rola dentro dela. O
+          recuo é paddingBottom, que o Yoga não desconta de filhos absolutos
+          (top/bottom 0 vão até a borda): as SwapLayer ficam numa View no fluxo,
+          que encolhe, e preenchem essa View. */}
+      <KeyboardAvoidingArea style={styles.content}>
+        <View style={styles.content}>
+          <SwapLayer visible={!showResultado} enter="fade" exit={swap.raizExit}>
+            <RaizBody
+              trackedRows={trackedRows}
+              bodyState={bodyState}
+              phase={raizLoad.phase}
+              fadeIn={raizLoad.fadeIn}
+              localNames={localNames}
+              onRetry={() => {
+                raizLoad.restart();
+                retryRaiz();
+              }}
+              onScanPress={() => router.push('/scan')}
+              titlePhrase={titlePhrase}
+              freshCount={freshCount}
+              onProductPress={(id, name) => router.push({ pathname: '/product/[id]', params: { id, name } })}
+              // "ver todos" para itens acompanhados: no dedicated all-items
+              // screen exists — Ajustes (7a) lists the same tracked_items with
+              // its own teto+"ver todos".
+              onVerTodos={() => router.push('/settings')}
+            />
+          </SwapLayer>
+          <SwapLayer visible={showResultado} enter={swap.resultadoEnter} enterDelay exit="fade">
+            <ResultadoBody
+              query={query}
+              results={visibleResults}
+              totalCount={results.length}
+              isSearching={isSearching}
+              phase={searchLoad.phase}
+              fadeIn={searchLoad.fadeIn}
+              hasMore={hasMore}
+              onVerMais={() => reveal(visibleResults.length)}
+              linkLeaving={linkLeaving}
+              revealFrom={revealFrom}
+              onProductPress={(id, name) => router.push({ pathname: '/product/[id]', params: { id, name } })}
+              onBuscarSoPrimeira={() => setQuery(query.trim().split(/\s+/)[0] ?? '')}
+              onScan={() => router.push('/scan')}
+              onOffline={!!searchError || searchLoad.phase === 'offline'}
+              onRetry={() => {
+                searchLoad.restart();
+                retrySearch();
+              }}
+            />
+          </SwapLayer>
+        </View>
+      </KeyboardAvoidingArea>
     </SafeAreaView>
   );
 }
@@ -206,10 +263,10 @@ function SearchHeader({
       <View style={styles.searchFieldFlex}>
         <SearchField ref={searchFieldRef} value={query} onChangeText={onChangeText} onFocus={onFocus} onBlur={onBlur} />
       </View>
-      <Pressable style={styles.scanButton} onPress={onScan} accessibilityRole="button">
+      <PressableFeedback feedback="button" style={styles.scanButton} onPress={onScan} accessibilityRole="button">
         <ScanLine size={20} color="#fff" strokeWidth={2.2} />
         <Text style={styles.scanLabel}>Escanear</Text>
-      </Pressable>
+      </PressableFeedback>
     </View>
   );
 }
@@ -217,6 +274,9 @@ function SearchHeader({
 function RaizBody({
   trackedRows,
   bodyState,
+  phase,
+  fadeIn,
+  localNames,
   onRetry,
   onScanPress,
   titlePhrase,
@@ -226,16 +286,20 @@ function RaizBody({
 }: {
   trackedRows: ReturnType<typeof useTrackedSummary>['rows'];
   bodyState: RaizBodyState;
+  phase: LoadPhase;
+  fadeIn: boolean;
+  localNames: string[];
   onRetry: () => void;
   onScanPress: () => void;
   titlePhrase: TitlePhrase | null;
   freshCount: number | null;
-  onProductPress: (key: string) => void;
+  onProductPress: (id: string, name: string) => void;
   onVerTodos: () => void;
 }) {
   // Failure states with no rows: never "dia zero" / "nenhum item" — the empty
   // list is our gap (sync pending or read failed), not the user having no items.
-  if (bodyState === 'sync-pending') {
+  // 8 s with no answer is the same "Sem conexão" as a sync that timed out.
+  if (bodyState === 'sync-pending' || (bodyState === 'loading' && phase === 'offline')) {
     return (
       <StateBody
         headline="Sem conexão"
@@ -259,14 +323,17 @@ function RaizBody({
   }
   // Dia zero: no tracked items at all — a fact, not an empty list (nada de
   // convite, nada de bloco). Distinct from "still resolving prices"
-  // ('loading'), which renders nothing rather than flash dia zero first.
+  // ('loading'), which never flashes dia zero first: nothing for 300 ms, then
+  // the skeleton.
   if (trackedRows.length === 0) {
-    if (bodyState === 'loading') return <View style={styles.body} />;
+    if (bodyState === 'loading') {
+      return phase === 'skeleton' ? <RaizSkeleton names={localNames} onVerTodos={onVerTodos} /> : <View style={styles.body} />;
+    }
     return (
-      <View style={styles.body}>
+      <FadeInContent animate={fadeIn} style={styles.body}>
         <Text style={typography.phrase}>Preços de hoje nos {MATAO_CHAIN_COUNT} mercados de Matão</Text>
         <Text style={styles.diaZeroSub}>atualizados todo dia · {MATAO_CHAIN_LABELS.join(', ')}</Text>
-      </View>
+      </FadeInContent>
     );
   }
 
@@ -274,44 +341,74 @@ function RaizBody({
   const hasMore = trackedRows.length > RAIZ_TETO;
 
   return (
-    <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled">
-      <View style={styles.titleBlock}>
-        {titlePhrase ? (
-          <Text style={typography.phrase}>
-            Hoje o <Text style={styles.titleWinner}>{titlePhrase.winner}</Text> tem o menor preço em{' '}
-            {titlePhrase.count} dos seus {titlePhrase.total} itens
+    <FadeInContent animate={fadeIn} style={styles.content}>
+      <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled">
+        <View style={styles.titleBlock}>
+          {titlePhrase ? (
+            <Text style={typography.phrase}>
+              Hoje o <Text style={styles.titleWinner}>{titlePhrase.winner}</Text> tem o menor preço em{' '}
+              {titlePhrase.count} dos seus {titlePhrase.total} itens
+            </Text>
+          ) : (
+            <Text style={typography.phrase}>Preços de hoje dos seus itens</Text>
+          )}
+          <Text style={styles.provenance}>
+            preços de hoje{freshCount != null ? ` · ${freshCount} de ${MATAO_CHAIN_COUNT} mercados` : ''}
           </Text>
-        ) : (
-          <Text style={typography.phrase}>Preços de hoje dos seus itens</Text>
-        )}
-        <Text style={styles.provenance}>
-          preços de hoje{freshCount != null ? ` · ${freshCount} de ${MATAO_CHAIN_COUNT} mercados` : ''}
-        </Text>
-      </View>
-
-      <View style={styles.listBlock}>
-        <View style={styles.listHeader}>
-          <Text style={styles.blockLabel}>SEUS ITENS</Text>
-          <Text style={styles.blockLabelRight}>menor preço de hoje</Text>
         </View>
-        {visible.map((row) => (
-          <ListRow
-            key={row.key}
-            title={row.size ? `${row.name} · ${row.size}` : row.name}
-            subtitle={row.hasPriceToday ? `menor no ${row.winnerStoreName}` : 'sem preço hoje'}
-            value={row.priceLabel}
-            muted={!row.hasPriceToday}
-            // A generic item whose category search hasn't resolved a
-            // product yet has nowhere to navigate to — not tappable rather
-            // than pushing a broken route.
-            chevron={!!row.productId}
-            chevronColor={colors.brand}
-            onPress={row.productId ? () => onProductPress(row.productId!) : undefined}
-          />
-        ))}
-        {hasMore && <TextLink label={`ver todos os ${trackedRows.length}`} onPress={onVerTodos} />}
+
+        <View style={styles.listBlock}>
+          <View style={styles.listHeader}>
+            <Text style={styles.blockLabel}>SEUS ITENS</Text>
+            <Text style={styles.blockLabelRight}>menor preço de hoje</Text>
+          </View>
+          {visible.map((row) => (
+            <ListRow
+              key={row.key}
+              title={row.size ? `${row.name} · ${row.size}` : row.name}
+              subtitle={row.hasPriceToday ? `menor no ${row.winnerStoreName}` : 'sem preço hoje'}
+              value={row.priceLabel}
+              muted={!row.hasPriceToday}
+              // A generic item whose category search hasn't resolved a
+              // product yet has nowhere to navigate to — not tappable rather
+              // than pushing a broken route.
+              chevron={!!row.productId}
+              chevronColor={colors.brand}
+              onPress={row.productId ? () => onProductPress(row.productId!, row.size ? `${row.name} · ${row.size}` : row.name) : undefined}
+            />
+          ))}
+          {hasMore && <TextLink label={`ver todos os ${trackedRows.length}`} onPress={onVerTodos} />}
+        </View>
+      </ScrollView>
+    </FadeInContent>
+  );
+}
+
+// Raiz loading (prancha 5a): the item names live on the device and show at
+// once; only the phrase, provenance, "menor no X" and price become bars. No
+// names known yet → only the phrase bars, never rows that assert items.
+function RaizSkeleton({ names, onVerTodos }: { names: string[]; onVerTodos: () => void }) {
+  return (
+    <View style={[styles.body, styles.bodyContent]}>
+      <View style={styles.skeletonPhrase}>
+        <SkeletonBar width="92%" height={18} />
+        <SkeletonBar width="64%" height={18} />
+        <View style={styles.skeletonPhraseGap} />
+        <SkeletonBar width="52%" height={10} />
       </View>
-    </ScrollView>
+      {names.length > 0 ? (
+        <View style={styles.listBlock}>
+          <View style={styles.listHeader}>
+            <Text style={styles.blockLabel}>SEUS ITENS</Text>
+            <Text style={styles.blockLabelRight}>menor preço de hoje</Text>
+          </View>
+          {names.slice(0, RAIZ_TETO).map((name, i) => (
+            <SkeletonRow key={i} title={name} />
+          ))}
+          {names.length > RAIZ_TETO && <TextLink label={`ver todos os ${names.length}`} onPress={onVerTodos} />}
+        </View>
+      ) : null}
+    </View>
   );
 }
 
@@ -347,8 +444,12 @@ function ResultadoBody({
   results,
   totalCount,
   isSearching,
+  phase,
+  fadeIn,
   hasMore,
   onVerMais,
+  linkLeaving,
+  revealFrom,
   onProductPress,
   onBuscarSoPrimeira,
   onScan,
@@ -359,9 +460,13 @@ function ResultadoBody({
   results: ReturnType<typeof useSearch>['results'];
   totalCount: number;
   isSearching: boolean;
+  phase: LoadPhase;
+  fadeIn: boolean;
   hasMore: boolean;
   onVerMais: () => void;
-  onProductPress: (id: string) => void;
+  linkLeaving: boolean;
+  revealFrom: number | null;
+  onProductPress: (id: string, name: string) => void;
   onBuscarSoPrimeira: () => void;
   onScan: () => void;
   onOffline: boolean;
@@ -379,6 +484,17 @@ function ResultadoBody({
     );
   }
 
+  // 4d: from 300 ms (wait.staleRowsInSearch) the skeleton replaces whatever
+  // the previous text left, old rows included. Before that, nothing changes.
+  if (isSearching && phase === 'skeleton') {
+    return (
+      <View style={[styles.body, styles.bodyContent]}>
+        <SkeletonRows thumbnail />
+      </View>
+    );
+  }
+  if (isSearching && results.length === 0) return <View style={styles.body} />;
+
   if (!isSearching && results.length === 0) {
     const firstWord = query.trim().split(/\s+/)[0] ?? query.trim();
     return (
@@ -394,28 +510,44 @@ function ResultadoBody({
   }
 
   return (
-    <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled">
-      <View style={styles.listHeader}>
-        <Text style={styles.blockLabel}>{totalCount} PRODUTOS</Text>
-        <Text style={styles.blockLabelRight}>menor preço de hoje</Text>
-      </View>
-      <View style={styles.listBlock}>
-        {results.map((r) => (
-          <ListRow
-            key={r.productId}
-            title={r.name}
-            subtitle={r.hasPriceToday ? (r.singleStore ? `só no ${r.winnerStoreName}` : `menor no ${r.winnerStoreName}`) : 'sem preço hoje'}
-            imageUrl={r.imageUrl}
-            value={r.hasPriceToday && r.price != null ? formatBRL(r.price) : '—'}
-            muted={!r.hasPriceToday}
-            chevron
-            chevronColor={colors.brand}
-            onPress={() => onProductPress(r.productId)}
-          />
-        ))}
-        {hasMore && <TextLink label={`ver mais ${totalCount - results.length}`} onPress={onVerMais} />}
-      </View>
-    </ScrollView>
+    <FadeInContent animate={fadeIn} style={styles.content}>
+      <ScrollView
+        style={styles.body}
+        contentContainerStyle={styles.bodyContent}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode={keyboardDismissMode(Platform.OS)}
+      >
+        <View style={styles.listHeader}>
+          <Text style={styles.blockLabel}>{totalCount} PRODUTOS</Text>
+          <Text style={styles.blockLabelRight}>menor preço de hoje</Text>
+        </View>
+        <View style={styles.listBlock}>
+          {/* 7e: the old rows keep their keys and never remount, so they don't
+              move and the scroll doesn't jump; only rows past `revealFrom`
+              appear, all together. */}
+          {results.map((r, i) => (
+            <Animated.View key={r.productId} entering={revealFrom !== null && i >= revealFrom ? appear : undefined}>
+              <ListRow
+                title={r.name}
+                subtitle={r.hasPriceToday ? (r.singleStore ? `só no ${r.winnerStoreName}` : `menor no ${r.winnerStoreName}`) : 'sem preço hoje'}
+                imageUrl={r.imageUrl}
+                value={r.hasPriceToday && r.price != null ? formatBRL(r.price) : '—'}
+                muted={!r.hasPriceToday}
+                chevron
+                chevronColor={colors.brand}
+                onPress={() => onProductPress(r.productId, r.name)}
+              />
+            </Animated.View>
+          ))}
+          {hasMore && (
+            // Fades out (150 ms) only when tapped; a new search swaps it in a hard cut (6g).
+            <Animated.View exiting={linkLeaving ? vanish : undefined}>
+              <TextLink label={`ver mais ${totalCount - results.length}`} onPress={onVerMais} />
+            </Animated.View>
+          )}
+        </View>
+      </ScrollView>
+    </FadeInContent>
   );
 }
 
@@ -470,6 +602,16 @@ const styles = StyleSheet.create({
   body: {
     flex: 1,
     paddingHorizontal: spacing.xl,
+  },
+  content: {
+    flex: 1,
+  },
+  skeletonPhrase: {
+    gap: 10,
+  },
+  // The artifact's 2 px spacer: provenance sits a little further from the phrase.
+  skeletonPhraseGap: {
+    height: 2,
   },
   bodyContent: {
     paddingBottom: spacing.xl,

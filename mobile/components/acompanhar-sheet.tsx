@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Modal, View, Text, TextInput, Pressable, ScrollView, Keyboard, Platform, Dimensions, StyleSheet } from 'react-native';
+import { View, Text, TextInput, Pressable, ScrollView, Keyboard, StyleSheet } from 'react-native';
+import Animated, { interpolate, useAnimatedStyle } from 'react-native-reanimated';
+import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fontFamily, typography, radii, spacing, targets, borderWidth, tabularNums } from '../constants/tokens';
 import { BlockLabel } from './block-label';
+import { Sheet, SheetDragZone } from './sheet';
 import { FilledButton } from './filled-button';
+import { PressableFeedback } from './pressable-feedback';
 import { TextLink } from './text-link';
 import { formatBRL } from '../hooks/use-search';
 
@@ -25,12 +29,13 @@ interface AcompanharSheetProps {
   // The last save did not go through; the sheet stays open and says so.
   saveFailed: boolean;
   onClose: () => void;
+  onClosed?: () => void;
   onTrackWithAlert: (targetPrice: number) => void;
   onTrackWithoutAlert: () => void;
 }
 
-// Folha "Acompanhar" (artefato seção 8, spec do Lucas 2026-09-23) — mesmo
-// padrão de Modal + backdrop de product-sheet.tsx/store-picker-sheet.tsx,
+// Folha "Acompanhar" (artefato seção 8, spec do Lucas 2026-09-23) — sobre a
+// mesma Sheet de product-sheet.tsx/store-picker-sheet.tsx (prancha 6f),
 // com um puxador no topo e "fechar" à direita (essas duas telas usam
 // BackLink à esquerda; esta é uma folha de ação isolada, não um passo de
 // fluxo, daí o padrão diferente).
@@ -44,31 +49,20 @@ export function AcompanharSheet({
   isSubmitting,
   saveFailed,
   onClose,
+  onClosed,
   onTrackWithAlert,
   onTrackWithoutAlert,
 }: AcompanharSheetProps) {
   const insets = useSafeAreaInsets();
   const [priceText, setPriceText] = useState('');
   const [fieldFocused, setFieldFocused] = useState(false);
-  const [keyboardHeight, setKeyboardHeight] = useState(0);
 
-  // KeyboardAvoidingView não empurrou a folha dentro deste Modal (iOS 26,
-  // simulador: o teclado seguiu cobrindo os botões mesmo com behavior='padding').
-  // Mede o teclado direto e sobe a folha por padding no fundo. Só no iOS: no
-  // Android a janela do Modal já redimensiona (SOFT_INPUT_ADJUST_RESIZE), e
-  // somar padding contaria o teclado duas vezes.
-  useEffect(() => {
-    if (Platform.OS !== 'ios') return;
-    const show = Keyboard.addListener('keyboardWillChangeFrame', (e) => {
-      // Sobreposição real: frame fora da tela (ou teclado flutuante) dá 0.
-      setKeyboardHeight(Math.max(0, Dimensions.get('window').height - e.endCoordinates.screenY));
-    });
-    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardHeight(0));
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
+  // Com o teclado aberto ele cobre a área do indicador de início: o respiro de
+  // baixo vira o mesmo da folha sem teclado, sem um salto, acompanhando o
+  // progresso do teclado quadro a quadro.
+  const { progress } = useReanimatedKeyboardAnimation();
+  const extraBottom = Math.max(insets.bottom - spacing.xl, 0);
+  const bottomSpacer = useAnimatedStyle(() => ({ height: interpolate(progress.value, [0, 1], [extraBottom, 0]) }), [extraBottom]);
 
   useEffect(() => {
     if (!visible) return;
@@ -81,29 +75,32 @@ export function AcompanharSheet({
   const provenance = todayPrice != null && todayStoreName ? `hoje: ${formatBRL(todayPrice)} no ${todayStoreName}` : 'sem preço hoje';
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Sheet
+      visible={visible}
+      onClose={onClose}
+      onClosed={onClosed}
+      keyboardAware
+      style={styles.sheet}
+    >
       {/* O teclado decimal sobe por cima do Modal (que é uma janela nativa à
-          parte): sem isto ele cobre os dois botões e o alvo digitado nunca
-          pode ser confirmado. O padding no fundo empurra a folha para cima do teclado;
-          o ScrollView encolhe o corpo em telas pequenas e o toque fora do
-          campo (fundo da folha) recolhe o teclado. */}
-      <View style={[styles.root, { paddingBottom: keyboardHeight }]}>
-        <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Fechar" />
-        <View style={[styles.sheet, { paddingBottom: keyboardHeight > 0 ? spacing.xl : Math.max(insets.bottom, spacing.xl) }]}>
+          parte): a base da folha fica presa à altura animada dele (7f), então
+          os dois botões nunca ficam atrás e nada pula quando o teclado termina.
+          O ScrollView encolhe o corpo em telas pequenas e o toque fora do campo
+          (fundo da folha) recolhe o teclado. Alça + cabeçalho ficam fora dele:
+          são a zona de arrasto, e arrastar recolhe o teclado junto (7f). */}
+      <SheetDragZone>
+        <View style={styles.dragZone}>
           <View style={styles.handle} />
-          <ScrollView
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-            bounces={false}
-          >
-          <Pressable accessible={false} onPress={Keyboard.dismiss} style={styles.body}>
           <View style={styles.header}>
             <Text style={styles.title}>{title}</Text>
-            <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Fechar" hitSlop={8} style={styles.closeTarget}>
+            <PressableFeedback feedback="link" onPress={onClose} accessibilityRole="button" accessibilityLabel="Fechar" hitSlop={8} style={styles.closeTarget}>
               <Text style={styles.closeLabel}>fechar</Text>
-            </Pressable>
+            </PressableFeedback>
           </View>
-
+        </View>
+      </SheetDragZone>
+      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} bounces={false}>
+        <Pressable accessible={false} onPress={Keyboard.dismiss} style={styles.body}>
           <View style={styles.field}>
             <BlockLabel>AVISAR QUANDO CAIR ABAIXO DE</BlockLabel>
             <View style={[styles.priceField, fieldFocused && styles.priceFieldFocused]}>
@@ -112,6 +109,7 @@ export function AcompanharSheet({
                 value={priceText}
                 onChangeText={setPriceText}
                 keyboardType="decimal-pad"
+                autoFocus
                 placeholder="0,00"
                 placeholderTextColor={colors.absence}
                 selectionColor={colors.brand}
@@ -138,34 +136,21 @@ export function AcompanharSheet({
             />
             <TextLink label="Acompanhar sem avisos" onPress={() => !isSubmitting && onTrackWithoutAlert()} />
           </View>
-          </Pressable>
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
+        </Pressable>
+      </ScrollView>
+      <Animated.View style={bottomSpacer} />
+    </Sheet>
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: colors.ink,
-    opacity: 0.4,
-  },
   sheet: {
     backgroundColor: colors.background,
     borderTopLeftRadius: radii.lg,
     borderTopRightRadius: radii.lg,
     paddingHorizontal: 20,
     paddingTop: spacing.sm,
+    paddingBottom: spacing.xl,
     flexShrink: 1,
   },
   body: {
@@ -177,7 +162,11 @@ const styles = StyleSheet.create({
     height: 4,
     borderRadius: 2,
     backgroundColor: colors.border,
-    marginBottom: spacing.sm + spacing.xl, // spacing.sm + o gap entre blocos (agora em body)
+    marginBottom: spacing.sm,
+  },
+  // Entre o cabeçalho e o campo vale o mesmo gap entre blocos do corpo.
+  dragZone: {
+    marginBottom: spacing.xl,
   },
   header: {
     flexDirection: 'row',

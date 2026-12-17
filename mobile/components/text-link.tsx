@@ -1,4 +1,5 @@
-import { Pressable, Text, StyleSheet, type GestureResponderEvent } from 'react-native';
+import { Text, StyleSheet, type GestureResponderEvent } from 'react-native';
+import { PressableFeedback } from './pressable-feedback';
 import { colors, fontFamily, targets } from '../constants/tokens';
 
 interface TextLinkProps {
@@ -15,9 +16,9 @@ interface TextLinkProps {
 // the artifact's own rendering: height 44 (touch target), 15/600, brand-ink.
 export function TextLink({ label, onPress, color = colors.brandInk }: TextLinkProps) {
   return (
-    <Pressable onPress={onPress} style={styles.link} accessibilityRole="button">
+    <PressableFeedback feedback="link" onPress={onPress} style={styles.link} accessibilityRole="button">
       <Text style={[styles.label, { color }]}>{label} ›</Text>
-    </Pressable>
+    </PressableFeedback>
   );
 }
 

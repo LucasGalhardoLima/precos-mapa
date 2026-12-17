@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 import { View, Text, Image, Pressable, StyleSheet, type GestureResponderEvent } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { ChevronRight, X } from 'lucide-react-native';
+import { usePressFeedback } from '../hooks/use-press-feedback';
 import { colors, fontFamily, radii, targets, borderWidth, spacing, tabularNums } from '../constants/tokens';
 
 interface ListRowProps {
@@ -46,6 +48,9 @@ export function ListRow({
   onPress,
 }: ListRowProps) {
   const Body = onPress ? Pressable : View;
+  // The whole card dims (7a: linha · opacidade 0,6), not just the body, so the
+  // feedback lives on the outer card and the body only drives it.
+  const fb = usePressFeedback('row');
   const resolvedChevronColor = muted ? colors.absence : chevronColor;
 
   // The ✕ and the tappable body are siblings, not parent/child: a screen
@@ -53,7 +58,7 @@ export function ListRow({
   // nested inside it, so a nested ✕ was unreachable. Padding lives on the two
   // pieces (not on the outer View) so the body's hit area still spans the row.
   return (
-    <View style={[styles.row, compact && styles.rowCompact]}>
+    <Animated.View style={[styles.row, compact && styles.rowCompact, fb.style]}>
       {onRemove && (
         <Pressable onPress={onRemove} accessibilityRole="button" accessibilityLabel={`Remover ${title}`} style={styles.removeTarget}>
           <X size={20} color={colors.absence} strokeWidth={2.2} />
@@ -62,6 +67,8 @@ export function ListRow({
       <Body
         style={[styles.body, onRemove ? styles.bodyAfterRemove : styles.bodyAlone]}
         onPress={onPress}
+        onPressIn={onPress ? fb.onPressIn : undefined}
+        onPressOut={onPress ? fb.onPressOut : undefined}
         accessibilityRole={onPress ? 'button' : undefined}
       >
         {leading}
@@ -87,7 +94,7 @@ export function ListRow({
         {value ? <Text style={[styles.value, muted && styles.valueMuted]}>{value}</Text> : null}
         {chevron && <ChevronRight size={18} color={resolvedChevronColor} strokeWidth={2.4} />}
       </Body>
-    </View>
+    </Animated.View>
   );
 }
 

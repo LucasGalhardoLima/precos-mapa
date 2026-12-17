@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, Image, ScrollView, StyleSheet, Linking } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
+import Animated from 'react-native-reanimated';
+import { useLocalSearchParams, useNavigation, useRouter, useFocusEffect, type NativeStackNavigationProp } from 'expo-router';
 import { colors, fontFamily, typography, spacing, targets, radii } from '../../constants/tokens';
+import { motion } from '../../constants/motion';
 import { BackLink } from '../../components/back-link';
 import { BlockLabel } from '../../components/block-label';
 import { AmberBanner } from '../../components/amber-banner';
@@ -13,23 +15,31 @@ import { TextLink } from '../../components/text-link';
 import { FilledButton } from '../../components/filled-button';
 import { Provenance } from '../../components/provenance';
 import { ListRow } from '../../components/list-row';
+import { SkeletonBar, SkeletonRows } from '../../components/skeleton';
+import { FadeInContent } from '../../components/fade-in-content';
+import { appear, appearAfterVanish, layoutSpring, vanish } from '../../components/motion-presets';
+import { useReduceMotion } from '../../hooks/use-reduce-motion';
+import { useMomentary } from '../../hooks/use-momentary';
+import { useLoadPhase } from '../../hooks/use-load-phase';
 import { useLocation } from '../../hooks/use-location';
 import { useProduct } from '../../hooks/use-product';
 import { useStores } from '../../hooks/use-stores';
 import { useTrackedItems } from '../../hooks/use-tracked-items';
 import { useSizeAlternatives } from '../../hooks/use-size-alternatives';
 import { useAnalytics } from '../../hooks/use-analytics';
-import { triggerHaptic, triggerNotification } from '../../hooks/use-haptics';
 import { formatBRL } from '../../hooks/use-search';
 import { freshnessLabel, formatSize, nameWithSize, resolveSizeAlternatives, sizeOptionTappedPayload } from '../../lib/resposta';
 import { searchFieldRef } from '../../lib/search-focus';
+import { VIA_SCAN } from '../../lib/transitions';
 import { trackedRowLabel } from '../../lib/tracked-items';
 import { resolveHereStore } from '../../lib/ajustes';
 import { getPreferredChain, setPreferredChain } from '../../lib/preferred-store';
 
 export default function ProductScreen() {
   const router = useRouter();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  // `name` is what the origin row showed, so the loading header can be real (3e).
+  const { id, name: originName, via } = useLocalSearchParams<{ id: string; name?: string; via?: string }>();
+  const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const { latitude, longitude } = useLocation({ autoRequest: false });
   const { track, trackScreen, trackProductView, trackListAdd, trackAlertCreated } = useAnalytics();
 
@@ -52,9 +62,58 @@ export default function ProductScreen() {
   const { view, product, isLoading, error, notFound, retry } = useProduct({ productId: id, userLat: latitude, userLng: longitude, hereChain });
   const { trackedState, isSubmitting, error: trackError, clearError: clearTrackError, trackWithAlert, trackWithoutAlert } = useTrackedItems(id);
   const { candidates: sizeCandidates } = useSizeAlternatives(product);
+  const { phase, fadeIn, restart } = useLoadPhase(!notFound && !error && (isLoading || !view || !product));
   const [expanded, setExpanded] = useState(false);
   const [pickerVisible, setPickerVisible] = useState(false);
   const [acompanharVisible, setAcompanharVisible] = useState(false);
+  const reduce = useReduceMotion();
+
+  // 7c: while the Acompanhar sheet is up (and while it descends) the row keeps
+  // showing what it showed when the sheet opened; it swaps only once the sheet
+  // is gone, so the eye sees what changed. The release takes two renders: the
+  // first registers the exiting/layout animations (Reanimated uses what was set
+  // before the change), the second makes the change.
+  const [acompanharHeld, setAcompanharHeld] = useState(false);
+  const [releaseTracked, setReleaseTracked] = useState(false);
+  const [trackSwap, raiseTrackSwap] = useMomentary<true>(motion.saida.duration + motion.suave.duration);
+  const heldTracked = useRef(trackedState);
+  if (!acompanharHeld) heldTracked.current = trackedState;
+  const shownTracked = heldTracked.current;
+  useEffect(() => {
+    if (!releaseTracked) return;
+    setReleaseTracked(false);
+    setAcompanharHeld(false);
+  }, [releaseTracked]);
+  // Height grows with spring.layout and what is below moves with it; under
+  // "Reduzir movimento" the height changes in a hard cut, the texts still fade.
+  const trackedLayout = trackSwap && !reduce ? layoutSpring : undefined;
+  const onAcompanharClosed = useCallback(() => {
+    raiseTrackSwap(true);
+    setReleaseTracked(true);
+  }, [raiseTrackSwap]);
+
+  // 7g: the chosen market applies only after the "trocar" sheet has finished
+  // descending; then only what changed (subphrase, "você está aqui" border and
+  // its "trocar ›") appears in 200 ms. Numbers swap directly, ONDE order stays.
+  const pendingChain = useRef<string | null>(null);
+  const [hereSwaps, setHereSwaps] = useState(0);
+  const [hereFade, raiseHereFade] = useMomentary<true>(motion.suave.duration);
+  const onPickerClosed = useCallback(() => {
+    const chain = pendingChain.current;
+    if (!chain) return;
+    pendingChain.current = null;
+    setPreferredChainState(chain);
+    setHereSwaps((n) => n + 1);
+    if (!reduce) raiseHereFade(true);
+  }, [reduce, raiseHereFade]);
+
+  // Chegou do Scanner por replace (aparecer suave, 6c). A animação da tela é uma
+  // opção só, para entrar e para sair: terminada a entrada, solta o `via` para
+  // que "‹ voltar" volte a ser o desempilhar lateral.
+  useEffect(() => {
+    if (via !== VIA_SCAN) return;
+    return navigation.addListener('transitionEnd', () => router.setParams({ via: undefined }));
+  }, [via, navigation, router]);
 
   useEffect(() => {
     trackScreen('resposta');
@@ -81,7 +140,7 @@ export default function ProductScreen() {
 
   const handleSwap = useCallback(async (chainLabel: string) => {
     await setPreferredChain(chainLabel);
-    setPreferredChainState(chainLabel);
+    pendingChain.current = chainLabel;
     setPickerVisible(false);
   }, []);
 
@@ -97,30 +156,29 @@ export default function ProductScreen() {
 
   const handleTrackWithAlert = useCallback(
     async (targetPrice: number) => {
-      triggerHaptic();
       const ok = await trackWithAlert(targetPrice);
       if (ok) {
         setAcompanharVisible(false);
         trackListAdd(id, winnerStoreId);
         trackAlertCreated(id, winnerStoreId);
-        triggerNotification();
       }
     },
     [trackWithAlert, id, winnerStoreId, trackListAdd, trackAlertCreated],
   );
 
+  // No vibration, toast, confetti or animated check (7c): the row swap after
+  // the sheet descends is the only confirmation.
   const handleTrackWithoutAlert = useCallback(async () => {
-    triggerHaptic();
     const ok = await trackWithoutAlert();
     if (ok) {
       setAcompanharVisible(false);
       trackListAdd(id, winnerStoreId);
-      triggerNotification();
     }
   }, [trackWithoutAlert, id, winnerStoreId, trackListAdd]);
 
   const openAcompanhar = () => {
     clearTrackError();
+    setAcompanharHeld(true);
     setAcompanharVisible(true);
   };
 
@@ -146,7 +204,7 @@ export default function ProductScreen() {
     // Reuses the exact offline pattern already shipped for Resultado
     // (mobile/app/index.tsx) — same underlying reality (a failed Supabase
     // read), not a new invented state.
-    if (error) {
+    if (error || phase === 'offline') {
       return (
         <SafeAreaView style={styles.screen}>
           <Header onBack={() => router.back()} />
@@ -154,16 +212,39 @@ export default function ProductScreen() {
             <Text style={styles.stateHeadline}>Sem conexão</Text>
             <Text style={styles.stateSupport}>Não deu para buscar os preços de hoje. Verifique a rede e tente de novo.</Text>
             <View style={styles.stateActions}>
-              <FilledButton label="Tentar de novo ›" onPress={retry} />
+              <FilledButton
+                label="Tentar de novo ›"
+                onPress={() => {
+                  restart();
+                  retry();
+                }}
+              />
               <TextLink label="Ajustes de rede do aparelho" onPress={() => Linking.openSettings()} />
             </View>
           </View>
         </SafeAreaView>
       );
     }
+    // 3e: "voltar" and the name known at the origin are real from the start;
+    // title, subphrase and ONDE become bars only after 300 ms.
     return (
       <SafeAreaView style={styles.screen}>
         <Header onBack={() => router.back()} />
+        <View style={[styles.body, styles.skeletonBody]}>
+          <View style={styles.skeletonTitleBlock}>
+            {originName ? <Text style={styles.nameLine}>{originName}</Text> : null}
+            {phase === 'skeleton' ? (
+              <>
+                <SkeletonBar width="90%" height={26} radius={8} />
+                <SkeletonBar width="55%" height={26} radius={8} />
+                <View style={styles.skeletonSubphrase}>
+                  <SkeletonBar width="70%" height={12} />
+                </View>
+              </>
+            ) : null}
+          </View>
+          {phase === 'skeleton' ? <SkeletonRows thumbnail /> : null}
+        </View>
       </SafeAreaView>
     );
   }
@@ -179,101 +260,141 @@ export default function ProductScreen() {
   return (
     <SafeAreaView style={styles.screen}>
       <Header onBack={() => router.back()} />
-      <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
-        <View style={styles.titleBlock}>
-          {product.imageUrl ? <Image source={{ uri: product.imageUrl }} style={styles.photo} /> : null}
-          <Text style={styles.nameLine}>{nameLine}</Text>
-          <Text style={[styles.title, view.mode === 'no-price' && styles.titleMuted]}>
-            {view.title}
-            {view.price != null ? <Text style={styles.titlePrice}>: {formatBRL(view.price)}</Text> : null}
-          </Text>
-          {view.mode === 'comparison' && (view.pricePerUnit || view.comparison) ? (
-            <Text style={styles.subphrase}>
-              {view.pricePerUnit ? `${formatBRL(view.pricePerUnit.value)}/${view.pricePerUnit.unit}` : null}
-              {view.pricePerUnit && view.comparison ? ' · ' : null}
-              {view.comparison
-                ? `${formatBRL(view.comparison.amount)} a menos que no ${view.comparison.storeName}${view.comparison.isHere ? ', onde você está' : ''}`
-                : null}
+      <FadeInContent animate={fadeIn} style={styles.content}>
+        <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
+          <View style={styles.titleBlock}>
+            {product.imageUrl ? <Image source={{ uri: product.imageUrl }} style={styles.photo} /> : null}
+            <Text style={styles.nameLine}>{nameLine}</Text>
+            <Text style={[styles.title, view.mode === 'no-price' && styles.titleMuted]}>
+              {view.title}
+              {view.price != null ? <Text style={styles.titlePrice}>: {formatBRL(view.price)}</Text> : null}
             </Text>
-          ) : null}
-          {view.mode === 'no-price' ? (
-            <Text style={styles.subphrase}>Nenhum dos 4 mercados atualizou este produto na rodada de hoje.</Text>
-          ) : null}
-        </View>
-
-        <View style={styles.whereBlock}>
-          {view.staleStores.map((s) => (
-            <AmberBanner key={s.storeName}>{`${s.storeName}: preços de ${s.daysAgo} dias atrás`}</AmberBanner>
-          ))}
-          <BlockLabel>ONDE</BlockLabel>
-          {expanded
-            ? // "Filiais só em 'ver todos os mercados'" — every physical
-              // location, unfiltered, no winner/chain-level badges (those are
-              // a chain concept). The single geographically nearest branch
-              // still gets isHere, informational only.
-              view.branchRows.map((branch) => (
-                <StoreRow
-                  key={branch.storeId}
-                  storeName={branch.storeName}
-                  distanceKm={branch.distanceKm}
-                  price={branch.price}
-                  isWinner={false}
-                  isHere={branch.storeId === nearestBranchId}
-                  freshnessLabel={freshnessLabel(branch.daysAgo)}
-                  muted={branch.isStale}
-                  onSwap={() => setPickerVisible(true)}
-                />
-              ))
-            : view.whereRows.map((row) => (
-                <StoreRow
-                  key={row.chainLabel}
-                  storeName={row.chainLabel}
-                  distanceKm={row.distanceKm}
-                  price={row.price}
-                  isWinner={row.isWinner}
-                  isHere={row.isHere}
-                  freshnessLabel={freshnessLabel(row.daysAgo)}
-                  onSwap={() => setPickerVisible(true)}
-                />
-              ))}
-          {!expanded && view.whereHasMore ? <TextLink label="ver todos os mercados" onPress={() => setExpanded(true)} /> : null}
-          {trackedState?.isTracked ? (
-            <View style={styles.trackedBlock}>
-              <Text style={styles.trackedLabel}>{trackedRowLabel(trackedState)}</Text>
-              <TextLink label="editar" onPress={openAcompanhar} />
-            </View>
-          ) : (
-            <TextLink label="acompanhar este item" onPress={openAcompanhar} />
-          )}
-        </View>
-
-        {qualTamanho && qualTamanho.kind !== 'none' ? (
-          <View style={styles.whereBlock}>
-            <BlockLabel>QUAL TAMANHO</BlockLabel>
-            {qualTamanho.kind === 'current-best' ? (
-              <ListRow title={qualTamanho.label} muted />
-            ) : (
-              qualTamanho.items.map((item) => (
-                <ListRow
-                  key={item.productId}
-                  title={item.name}
-                  subtitle={`${item.pricePerUnitLabel} · menor no ${item.storeName}`}
-                  chevron
-                  chevronColor={colors.brand}
-                  onPress={() => {
-                    const { productId, metadata } = sizeOptionTappedPayload(product, item);
-                    track('size_option_tapped', { productId, metadata });
-                    router.push(`/product/${item.productId}`);
-                  }}
-                />
-              ))
-            )}
+            {view.mode === 'comparison' && (view.pricePerUnit || view.comparison) ? (
+              // Keyed by market swap: remounts (and fades, 7g) only when "aqui" changes.
+              <Animated.View key={`sub-${hereSwaps}`} entering={hereFade ? appear : undefined}>
+                <Text style={styles.subphrase}>
+                  {view.pricePerUnit ? `${formatBRL(view.pricePerUnit.value)}/${view.pricePerUnit.unit}` : null}
+                  {view.pricePerUnit && view.comparison ? ' · ' : null}
+                  {view.comparison
+                    ? `${formatBRL(view.comparison.amount)} a menos que no ${view.comparison.storeName}${view.comparison.isHere ? ', onde você está' : ''}`
+                    : null}
+                </Text>
+              </Animated.View>
+            ) : null}
+            {view.mode === 'no-price' ? (
+              <Text style={styles.subphrase}>Nenhum dos 4 mercados atualizou este produto na rodada de hoje.</Text>
+            ) : null}
           </View>
-        ) : null}
 
-        <Provenance>{view.footerNote}</Provenance>
-      </ScrollView>
-      <StorePickerSheet visible={pickerVisible} stores={nearbyStores} isLoading={storesLoading} onClose={() => setPickerVisible(false)} onPick={handleSwap} />
+          <View style={styles.whereBlock}>
+            {view.staleStores.map((s) => (
+              <AmberBanner key={s.storeName}>{`${s.storeName}: preços de ${s.daysAgo} dias atrás`}</AmberBanner>
+            ))}
+            <BlockLabel>ONDE</BlockLabel>
+            {expanded
+              ? // "Filiais só em 'ver todos os mercados'" — every physical
+                // location, unfiltered, no winner/chain-level badges (those are
+                // a chain concept). The single geographically nearest branch
+                // still gets isHere, informational only.
+                view.branchRows.map((branch) => (
+                  <StoreRow
+                    key={branch.storeId}
+                    storeName={branch.storeName}
+                    distanceKm={branch.distanceKm}
+                    price={branch.price}
+                    isWinner={false}
+                    isHere={branch.storeId === nearestBranchId}
+                    freshnessLabel={freshnessLabel(branch.daysAgo)}
+                    muted={branch.isStale}
+                    animateHere={!!hereFade}
+                    onSwap={() => setPickerVisible(true)}
+                  />
+                ))
+              : view.whereRows.map((row) => (
+                  <StoreRow
+                    key={row.chainLabel}
+                    storeName={row.chainLabel}
+                    distanceKm={row.distanceKm}
+                    price={row.price}
+                    isWinner={row.isWinner}
+                    isHere={row.isHere}
+                    freshnessLabel={freshnessLabel(row.daysAgo)}
+                    animateHere={!!hereFade}
+                    onSwap={() => setPickerVisible(true)}
+                  />
+                ))}
+            {view.hereAbsent ? (
+              <StoreRow
+                key={`absent-${view.hereAbsent}`}
+                storeName={view.hereAbsent}
+                distanceKm={nearbyStores.find((st) => st.chainLabel === view.hereAbsent)?.distanceKm ?? null}
+                price={null}
+                isWinner={false}
+                isHere
+                absent
+                freshnessLabel={null}
+                onSwap={() => setPickerVisible(true)}
+              />
+            ) : null}
+            {!expanded && view.whereHasMore ? <TextLink label="ver todos os mercados" onPress={() => setExpanded(true)} /> : null}
+            {/* 7c: "acompanhar este item ›" fades out in 150 ms, then the two new
+                lines fade in (200 ms); only after a save, never on load. */}
+            <Animated.View layout={trackedLayout}>
+              {shownTracked?.isTracked ? (
+                <Animated.View
+                  key="tracked"
+                  style={styles.trackedBlock}
+                  entering={trackSwap ? appearAfterVanish : undefined}
+                  exiting={trackSwap ? vanish : undefined}
+                >
+                  <Text style={styles.trackedLabel}>{trackedRowLabel(shownTracked)}</Text>
+                  <TextLink label="editar" onPress={openAcompanhar} />
+                </Animated.View>
+              ) : (
+                <Animated.View key="untracked" entering={trackSwap ? appearAfterVanish : undefined} exiting={trackSwap ? vanish : undefined}>
+                  <TextLink label="acompanhar este item" onPress={openAcompanhar} />
+                </Animated.View>
+              )}
+            </Animated.View>
+          </View>
+
+          {qualTamanho && qualTamanho.kind !== 'none' ? (
+            <Animated.View style={styles.whereBlock} layout={trackedLayout}>
+              <BlockLabel>QUAL TAMANHO</BlockLabel>
+              {qualTamanho.kind === 'current-best' ? (
+                <ListRow title={qualTamanho.label} muted />
+              ) : (
+                qualTamanho.items.map((item) => (
+                  <ListRow
+                    key={item.productId}
+                    title={item.name}
+                    subtitle={`${item.pricePerUnitLabel} · menor no ${item.storeName}`}
+                    chevron
+                    chevronColor={colors.brand}
+                    onPress={() => {
+                      const { productId, metadata } = sizeOptionTappedPayload(product, item);
+                      track('size_option_tapped', { productId, metadata });
+                      router.push({ pathname: '/product/[id]', params: { id: item.productId, name: item.name } });
+                    }}
+                  />
+                ))
+              )}
+            </Animated.View>
+          ) : null}
+
+          <Animated.View layout={trackedLayout}>
+            <Provenance>{view.footerNote}</Provenance>
+          </Animated.View>
+        </ScrollView>
+      </FadeInContent>
+      <StorePickerSheet
+        visible={pickerVisible}
+        stores={nearbyStores}
+        isLoading={storesLoading}
+        onClose={() => setPickerVisible(false)}
+        onClosed={onPickerClosed}
+        onPick={handleSwap}
+      />
       <AcompanharSheet
         visible={acompanharVisible}
         productName={product.name}
@@ -286,6 +407,7 @@ export default function ProductScreen() {
         isSubmitting={isSubmitting}
         saveFailed={trackError}
         onClose={() => setAcompanharVisible(false)}
+        onClosed={onAcompanharClosed}
         onTrackWithAlert={handleTrackWithAlert}
         onTrackWithoutAlert={handleTrackWithoutAlert}
       />
@@ -318,6 +440,19 @@ const styles = StyleSheet.create({
   bodyContent: {
     paddingBottom: spacing.xl,
     gap: spacing.xl + 2,
+  },
+  content: {
+    flex: 1,
+  },
+  skeletonBody: {
+    paddingTop: spacing.sm,
+    gap: 18,
+  },
+  skeletonTitleBlock: {
+    gap: 10,
+  },
+  skeletonSubphrase: {
+    marginTop: spacing.xs,
   },
   titleBlock: {
     gap: spacing.sm,

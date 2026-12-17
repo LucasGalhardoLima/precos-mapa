@@ -31,11 +31,21 @@ export const colors = {
   // Dark-surface accent (mobile/CLAUDE.md "Superfície escura só no scanner",
   // exception: the transient 5 s undo bar in Ajustes, which the artifact
   // draws dark and uses this color for "desfazer"). In the scanner it is the
-  // laser-line color, given explicitly (spec 2026-09-23). The dark surface
-  // itself isn't a new token: app/scan.tsx reuses `ink` as its background,
-  // since the doc/artifact name no separate hex for it.
+  // laser-line color, given explicitly (spec 2026-09-23), and the color of the
+  // corners and frame once a code is read (prancha 7b). The dark surface
+  // itself is `dark.bg` below (prancha 9a).
   laser: '#7FD9C8',
+  skeleton: '#E3E9E6', // barras do esqueleto de carregamento
+  red: '#B4231B', // só erro/bloqueio
+  redBg: '#FBE5E3',
+  backdrop: 'rgba(22,32,29,0.4)', // ink a 40%: fundo escurecido das folhas
 } as const;
+
+// Superfície escura do scanner (prancha 1c/9a). `laser` fica em colors.
+export const dark = { bg: '#1C2422', text: '#C9D2CE' } as const;
+
+// Dourado da moeda: só peças de marca (ícone, splash, loja), nunca dentro das telas.
+export const brandCoin = { face: '#F0B020', outline: '#B4730A', highlight: '#F3CF4A', dollar: '#FFFFFF' } as const;
 
 // RN ignores `fontWeight` on a custom-loaded font family (the weight is
 // baked into the family name instead) — each Manrope weight is its own

@@ -88,3 +88,6 @@ jest.mock('react-native-reanimated', () => {
   Reanimated.default.call = () => {};
   return Reanimated;
 });
+
+// Mock react-native-keyboard-controller (módulo nativo; a lib traz o próprio mock de jest)
+jest.mock('react-native-keyboard-controller', () => require('react-native-keyboard-controller/jest'));
