@@ -14,6 +14,7 @@ import { SkeletonBar, SkeletonRow, SkeletonRows } from '../components/skeleton';
 import { FadeInContent } from '../components/fade-in-content';
 import { SwapLayer } from '../components/swap-layer';
 import { KeyboardAvoidingArea } from '../components/keyboard-avoiding-area';
+import { useFirstScreenReady } from '../components/first-screen-reveal';
 import { appear, vanish } from '../components/motion-presets';
 import { useLoadPhase, type LoadPhase } from '../hooks/use-load-phase';
 import { useReveal } from '../hooks/use-reveal';
@@ -38,6 +39,7 @@ const RESULTADO_TETO_SEM_TECLADO = 8;
 
 export default function RaizScreen() {
   const router = useRouter();
+  const firstScreenReady = useFirstScreenReady();
   const { trackScreen, trackSearch } = useAnalytics();
   const { latitude, longitude } = useLocation({ autoRequest: false });
 
@@ -161,7 +163,8 @@ export default function RaizScreen() {
   if (!checkedOnboarding) return null;
 
   return (
-    <SafeAreaView style={styles.screen}>
+    // O splash sai quando a Raiz desenha (4c); no primeiro uso quem o tira é o Onboarding.
+    <SafeAreaView style={styles.screen} onLayout={firstScreenReady}>
       <Header router={router} />
       {/* O topo (marca, busca, Escanear) é fixo; só a área de baixo troca (6g). */}
       <SearchHeader
@@ -171,51 +174,56 @@ export default function RaizScreen() {
         onBlur={() => setKeyboardVisible(false)}
         onScan={() => router.push('/scan')}
       />
-      {/* A área de baixo encolhe com o teclado (7f); a lista rola dentro dela. */}
+      {/* A área de baixo encolhe com o teclado (7f); a lista rola dentro dela. O
+          recuo é paddingBottom, que o Yoga não desconta de filhos absolutos
+          (top/bottom 0 vão até a borda): as SwapLayer ficam numa View no fluxo,
+          que encolhe, e preenchem essa View. */}
       <KeyboardAvoidingArea style={styles.content}>
-        <SwapLayer visible={!showResultado} enter="fade" exit={swap.raizExit}>
-          <RaizBody
-            trackedRows={trackedRows}
-            bodyState={bodyState}
-            phase={raizLoad.phase}
-            fadeIn={raizLoad.fadeIn}
-            localNames={localNames}
-            onRetry={() => {
-              raizLoad.restart();
-              retryRaiz();
-            }}
-            onScanPress={() => router.push('/scan')}
-            titlePhrase={titlePhrase}
-            freshCount={freshCount}
-            onProductPress={(id, name) => router.push({ pathname: '/product/[id]', params: { id, name } })}
-            // "ver todos" para itens acompanhados: no dedicated all-items
-            // screen exists — Ajustes (7a) lists the same tracked_items with
-            // its own teto+"ver todos".
-            onVerTodos={() => router.push('/settings')}
-          />
-        </SwapLayer>
-        <SwapLayer visible={showResultado} enter={swap.resultadoEnter} enterDelay exit="fade">
-          <ResultadoBody
-            query={query}
-            results={visibleResults}
-            totalCount={results.length}
-            isSearching={isSearching}
-            phase={searchLoad.phase}
-            fadeIn={searchLoad.fadeIn}
-            hasMore={hasMore}
-            onVerMais={() => reveal(visibleResults.length)}
-            linkLeaving={linkLeaving}
-            revealFrom={revealFrom}
-            onProductPress={(id, name) => router.push({ pathname: '/product/[id]', params: { id, name } })}
-            onBuscarSoPrimeira={() => setQuery(query.trim().split(/\s+/)[0] ?? '')}
-            onScan={() => router.push('/scan')}
-            onOffline={!!searchError || searchLoad.phase === 'offline'}
-            onRetry={() => {
-              searchLoad.restart();
-              retrySearch();
-            }}
-          />
-        </SwapLayer>
+        <View style={styles.content}>
+          <SwapLayer visible={!showResultado} enter="fade" exit={swap.raizExit}>
+            <RaizBody
+              trackedRows={trackedRows}
+              bodyState={bodyState}
+              phase={raizLoad.phase}
+              fadeIn={raizLoad.fadeIn}
+              localNames={localNames}
+              onRetry={() => {
+                raizLoad.restart();
+                retryRaiz();
+              }}
+              onScanPress={() => router.push('/scan')}
+              titlePhrase={titlePhrase}
+              freshCount={freshCount}
+              onProductPress={(id, name) => router.push({ pathname: '/product/[id]', params: { id, name } })}
+              // "ver todos" para itens acompanhados: no dedicated all-items
+              // screen exists — Ajustes (7a) lists the same tracked_items with
+              // its own teto+"ver todos".
+              onVerTodos={() => router.push('/settings')}
+            />
+          </SwapLayer>
+          <SwapLayer visible={showResultado} enter={swap.resultadoEnter} enterDelay exit="fade">
+            <ResultadoBody
+              query={query}
+              results={visibleResults}
+              totalCount={results.length}
+              isSearching={isSearching}
+              phase={searchLoad.phase}
+              fadeIn={searchLoad.fadeIn}
+              hasMore={hasMore}
+              onVerMais={() => reveal(visibleResults.length)}
+              linkLeaving={linkLeaving}
+              revealFrom={revealFrom}
+              onProductPress={(id, name) => router.push({ pathname: '/product/[id]', params: { id, name } })}
+              onBuscarSoPrimeira={() => setQuery(query.trim().split(/\s+/)[0] ?? '')}
+              onScan={() => router.push('/scan')}
+              onOffline={!!searchError || searchLoad.phase === 'offline'}
+              onRetry={() => {
+                searchLoad.restart();
+                retrySearch();
+              }}
+            />
+          </SwapLayer>
+        </View>
       </KeyboardAvoidingArea>
     </SafeAreaView>
   );

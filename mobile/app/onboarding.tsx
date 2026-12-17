@@ -14,6 +14,7 @@ import { BackLink } from '../components/back-link';
 import { KeyboardAvoidingArea } from '../components/keyboard-avoiding-area';
 import { TextField } from '../components/text-field';
 import { ProductSheet } from '../components/product-sheet';
+import { useFirstScreenReady } from '../components/first-screen-reveal';
 import { PoupMark } from '../components/poup-mark';
 import { motion } from '../constants/motion';
 import { useReduceMotion } from '../hooks/use-reduce-motion';
@@ -54,12 +55,16 @@ const SYNC_WAIT_MS = 8000;
 
 type Step = 'location' | 'city' | 'items' | 'outside';
 
-// A primeira montagem da tela não anima os passos (quem a anima é a pilha).
+// A primeira montagem da tela não anima os passos: quem a anima é a passagem do
+// splash (4c), que sai quando o passo 1 desenha.
 export default function Onboarding() {
+  const firstScreenReady = useFirstScreenReady();
   return (
-    <LayoutAnimationConfig skipEntering>
-      <OnboardingSteps />
-    </LayoutAnimationConfig>
+    <View style={styles.flex} onLayout={firstScreenReady}>
+      <LayoutAnimationConfig skipEntering>
+        <OnboardingSteps />
+      </LayoutAnimationConfig>
+    </View>
   );
 }
 

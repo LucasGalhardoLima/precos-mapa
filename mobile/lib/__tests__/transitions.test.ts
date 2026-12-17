@@ -1,9 +1,13 @@
 // Mesmo motivo de __tests__/constants/motion.test.ts: o mock global do reanimated quebra aqui.
 jest.mock('react-native-reanimated', () => ({ Easing: { bezier: () => () => 0 } }));
 
+import { motion } from '../../constants/motion';
 import {
+  FIRST_SCREEN_ENTER_DELAY_MS,
   NATIVE_PUSH_MS,
+  SPLASH_HIDE_OPTIONS,
   VIA_SCAN,
+  onboardingScreenOptions,
   previousStep,
   productScreenOptions,
   raizScreenOptions,
@@ -11,6 +15,7 @@ import {
   scanScreenOptions,
   shouldClearSearchOnBack,
   shouldDismissSheet,
+  splashWaitsForScreen,
   stackScreenOptions,
   stepDirection,
 } from '../transitions';
@@ -87,4 +92,24 @@ describe('back handling', () => {
 
 it('the emulated onboarding push lasts as long as the iOS one', () => {
   expect(NATIVE_PUSH_MS).toBe(350);
+});
+
+describe('passagem do splash (4c)', () => {
+  it('waits for Raiz and Onboarding to lay out', () => {
+    expect(splashWaitsForScreen('/')).toBe(true);
+    expect(splashWaitsForScreen('/onboarding')).toBe(true);
+  });
+  it('does not wait on a route a link opens directly (no screen there would hide it)', () => {
+    expect(splashWaitsForScreen('/product/123')).toBe(false);
+    expect(splashWaitsForScreen('/scan')).toBe(false);
+    expect(splashWaitsForScreen('/settings')).toBe(false);
+  });
+  it('splash leaves in 150 ms; first screen enters at 100 ms for 200 ms: 300 ms total', () => {
+    expect(SPLASH_HIDE_OPTIONS).toEqual({ duration: motion.saida.duration, fade: true });
+    expect(motion.saida.duration).toBe(150);
+    expect(FIRST_SCREEN_ENTER_DELAY_MS + motion.suave.duration).toBe(motion.confirma);
+  });
+  it('enters Onboarding without the stack push: the splash crossfade is the movement', () => {
+    expect(onboardingScreenOptions()).toEqual({ animation: 'none' });
+  });
 });

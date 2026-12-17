@@ -34,7 +34,7 @@ export function shouldDismissSheet({
 // com ele, todas as transições de pilha e modal viram aparecer suave.
 // `animationDuration` só vale no iOS; no Android o fade é o do react-native-screens.
 interface StackOptions {
-  animation?: 'default' | 'fade' | 'slide_from_bottom';
+  animation?: 'default' | 'fade' | 'slide_from_bottom' | 'none';
   animationDuration?: number;
   presentation?: 'fullScreenModal';
   gestureEnabled?: boolean;
@@ -62,6 +62,26 @@ export function scanScreenOptions(reduceMotion: boolean): StackOptions {
 // da tela que entra, então isto não muda Raiz → Resposta.
 export function raizScreenOptions(): StackOptions {
   return FADE;
+}
+
+// 4c: a única entrada no Onboarding é a guarda da Raiz no primeiro uso, ainda
+// sob o splash. O movimento até ele é o da passagem do splash (mesmo da Raiz),
+// não o empilhar: a pilha troca sem animação.
+export function onboardingScreenOptions(): StackOptions {
+  return { animation: 'none' };
+}
+
+// 4c: o splash sai em motion.saida e a primeira tela entra em motion.suave
+// começando aos 100 ms (300 ms no total, motion.confirma).
+export const FIRST_SCREEN_ENTER_DELAY_MS = 100;
+export const SPLASH_HIDE_OPTIONS = { duration: motion.saida.duration, fade: true } as const;
+
+// O splash espera a primeira tela desenhar só nos destinos da abertura (Raiz,
+// que redireciona ao Onboarding no primeiro uso, e o próprio Onboarding). Um
+// link que abre direto outra rota não tem quem avise: sai assim que a pilha
+// desenha, senão o splash ficaria para sempre.
+export function splashWaitsForScreen(initialPathname: string): boolean {
+  return initialPathname === '/' || initialPathname === '/onboarding';
 }
 
 // 6c: Scanner → Resposta é um replace e a Resposta aparece suave sobre o escuro;
