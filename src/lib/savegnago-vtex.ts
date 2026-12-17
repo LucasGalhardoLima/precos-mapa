@@ -7,6 +7,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fetchWithBackoff } from '../../scripts/lib/http';
 
 export const BASE = 'https://www.savegnago.com.br';
 
@@ -34,28 +35,9 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-export async function fetchWithRetry(url: string, headers: Record<string, string>, tries = 5, timeoutMs = 20000): Promise<Response> {
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < tries; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(url, { headers, signal: controller.signal });
-      clearTimeout(timer);
-      if (res.status === 429) {
-        const wait = 1500 * (attempt + 1);
-        console.warn(`  [429] ${url} — retrying in ${wait}ms`);
-        await sleep(wait);
-        continue;
-      }
-      return res;
-    } catch (err) {
-      clearTimeout(timer);
-      lastErr = err;
-      await sleep(1000 * (attempt + 1));
-    }
-  }
-  throw lastErr instanceof Error ? lastErr : new Error(`fetchWithRetry exhausted for ${url}`);
+// Retries network errors, 429 and 5xx (scripts/lib/http.ts); a status that survives the retries is returned for the caller to classify.
+export function fetchWithRetry(url: string, headers: Record<string, string>, tries = 5, timeoutMs = 20000): Promise<Response> {
+  return fetchWithBackoff(url, headers, { tries, timeoutMs });
 }
 
 // ─── vtex_segment cookie ────────────────────────────────────────────────
@@ -208,6 +190,7 @@ export async function fetchCategoryPage(idPath: number[], from: number, to: numb
     // Past the 2500-result backend cap for this category — stop paginating it.
     return [];
   }
-  console.warn(`  [HTTP ${res.status}] ${url}`);
-  return [];
+  // Anything else (403 WAF, a 5xx/429 that survived the retries) is NOT "end of category":
+  // returning [] made the scraper checkpoint the leaf as complete and drop its products.
+  throw new Error(`category page failed: HTTP ${res.status} ${url}`);
 }

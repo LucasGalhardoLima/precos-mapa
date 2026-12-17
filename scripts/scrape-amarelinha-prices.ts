@@ -233,7 +233,7 @@ interface ScrapedProduct {
  * legitimate GS1 code that happens to start with 000 would be wrongly
  * rejected, and a fake zero-padded code with only 1-2 leading zeros would
  * slip through as if real — upgrade: cross-check candidates against a
- * barcode database (e.g. Cosmos) before trusting/rejecting, or track
+ * barcode database before trusting/rejecting, or track
  * false-positive/negative rate once enough of this retailer's products
  * have been reviewed to know the real failure rate.
  */
@@ -402,10 +402,8 @@ async function main() {
             isNew = result.isNew;
             if (result.isNew) {
               created++;
-              // Set the real, retailer-confirmed EAN directly — more
-              // reliable than findOrCreateProduct's own best-effort Cosmos
-              // name-search. Guarded the same as Cosmos enrichment, so
-              // whichever write lands first wins without clobbering the other.
+              // Set the real, retailer-confirmed EAN directly; guarded so it
+              // never clobbers an EAN that is already set.
               await db.updateProductIfNull(productId, 'ean', { ean: parsed.ean });
             } else {
               matchedByFuzzy++;

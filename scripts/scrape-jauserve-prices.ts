@@ -68,7 +68,10 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { connectAsServiceRole, createDirectScraperDb, createRestScraperDb, type ScraperDb } from '../src/lib/scraper-db';
 import { finishScrapeSanity, previousSkuCount } from './lib/sanity-check';
-import { fetchWithTimeout as sharedFetchWithTimeout, sleep } from './lib/http';
+import { fetchWithBackoff, fetchWithTimeout as sharedFetchWithTimeout, isRetryableStatus, sleep } from './lib/http';
+import { checkWriteFailures, createFailureGuard, parseJsonOrNull } from './lib/run-guards';
+
+const MAX_CONSECUTIVE_FAILURES = 25;
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -181,14 +184,20 @@ interface DiscoveredUrl {
   categoryId: string; // our internal categories.id, from the first category grid this URL was seen under
 }
 
-async function discoverProductUrls(storeCookie: string): Promise<DiscoveredUrl[]> {
+async function discoverProductUrls(storeCookie: string): Promise<{ urls: DiscoveredUrl[]; incompleteCategories: string[] }> {
   if (existsSync(DISCOVERY_CACHE_FILE)) {
-    console.log('Loading cached product URL list...');
-    return JSON.parse(readFileSync(DISCOVERY_CACHE_FILE, 'utf-8'));
+    // A truncated cache (killed mid-write) is discarded and rediscovered.
+    const cached = parseJsonOrNull<DiscoveredUrl[]>(readFileSync(DISCOVERY_CACHE_FILE, 'utf-8'));
+    if (cached) {
+      console.log('Loading cached product URL list...');
+      return { urls: cached, incompleteCategories: [] };
+    }
+    console.warn('Cached product URL list is unreadable — rediscovering.');
   }
 
   console.log('Crawling category grids to discover product URLs (first run — cached afterwards)...');
   const byUrl = new Map<string, DiscoveredUrl>();
+  const incompleteCategories: string[] = [];
 
   for (const cgid of CATEGORY_IDS) {
     let pageUrls = 0;
@@ -200,8 +209,13 @@ async function discoverProductUrls(storeCookie: string): Promise<DiscoveredUrl[]
         // without it the grid renders "0 de 0 produtos" for every store-scoped
         // category (confirmed live: this silently produced a 127-URL "catalog"
         // instead of the real ~4,000+ before this fix).
-        const res = await fetchWithTimeout(gridUrl, 20000, { Cookie: storeCookie });
-        if (!res.ok) break;
+        const res = await fetchWithBackoff(gridUrl, { 'User-Agent': USER_AGENT, Cookie: storeCookie }, { tries: 3 });
+        if (!res.ok) {
+          // A partial URL list must not be cached as if it were the whole catalog.
+          console.warn(`  [${cgid} page ${page}] HTTP ${res.status} — category incomplete`);
+          incompleteCategories.push(cgid);
+          break;
+        }
         const html = await res.text();
         const hrefs = [...html.matchAll(/href="(\/[a-zA-Z0-9-]+\.html)"/g)].map((m) => m[1]);
         if (hrefs.length === 0) break;
@@ -213,6 +227,7 @@ async function discoverProductUrls(storeCookie: string): Promise<DiscoveredUrl[]
         }
       } catch (err) {
         console.warn(`  [${cgid} page ${page}] error: ${err instanceof Error ? err.message : err}`);
+        incompleteCategories.push(cgid);
         break;
       }
       await sleep(300);
@@ -221,9 +236,10 @@ async function discoverProductUrls(storeCookie: string): Promise<DiscoveredUrl[]
   }
 
   const result = [...byUrl.values()];
-  writeFileSync(DISCOVERY_CACHE_FILE, JSON.stringify(result));
+  if (incompleteCategories.length === 0) writeFileSync(DISCOVERY_CACHE_FILE, JSON.stringify(result));
+  else console.warn(`Discovery incomplete for ${incompleteCategories.join(', ')} — URL list not cached.`);
   console.log(`Total unique product URLs discovered: ${result.length}\n`);
-  return result;
+  return { urls: result, incompleteCategories };
 }
 
 /** Extracts the `pid` Product-Variation expects from a discovered product URL. */
@@ -264,7 +280,10 @@ interface ProductVariationResponse {
 /** Fetches Product-Variation?pid=X&format=ajax with the store cookies attached. */
 async function fetchProductVariation(pid: string, storeCookie: string): Promise<ScrapedProduct | null> {
   const url = `${BASE}/${SITE_PATH}/Product-Variation?pid=${encodeURIComponent(pid)}&format=ajax`;
-  const res = await fetchWithTimeout(url, 20000, { Cookie: storeCookie, Accept: 'application/json' });
+  const res = await fetchWithBackoff(url, { 'User-Agent': USER_AGENT, Cookie: storeCookie, Accept: 'application/json' }, { tries: 3 });
+  // 429/5xx that survived the retries, or a 403 WAF block, is not "this product has no data":
+  // throw so the caller counts it as a failure (and the consecutive-failure guard can trip).
+  if (isRetryableStatus(res.status) || res.status === 403) throw new Error(`Product-Variation HTTP ${res.status}`);
   if (!res.ok) return null;
 
   let json: ProductVariationResponse;
@@ -344,11 +363,12 @@ async function main() {
     process.exit(1);
   }
 
-  const allUrls = await discoverProductUrls(storeCookie);
+  const { urls: allUrls, incompleteCategories } = await discoverProductUrls(storeCookie);
 
-  const processed = existsSync(CHECKPOINT_FILE)
-    ? new Set<string>(JSON.parse(readFileSync(CHECKPOINT_FILE, 'utf-8')).processedUrls ?? [])
-    : new Set<string>();
+  // A truncated checkpoint (job killed mid-write) starts fresh instead of crashing the run.
+  const checkpoint = existsSync(CHECKPOINT_FILE) ? parseJsonOrNull<{ processedUrls?: string[] }>(readFileSync(CHECKPOINT_FILE, 'utf-8')) : null;
+  if (existsSync(CHECKPOINT_FILE) && !checkpoint) console.warn('Checkpoint file is unreadable — starting fresh.');
+  const processed = new Set<string>(checkpoint?.processedUrls ?? []);
   const limit = limitArg();
   const pending = allUrls.filter((u) => !processed.has(u.url)).slice(0, limit ?? BATCH);
   console.log(`${processed.size} already processed in prior runs. Processing ${pending.length} this run (${DRY_RUN ? 'DRY RUN' : 'LIVE — writing to DB'}).\n`);
@@ -360,8 +380,14 @@ async function main() {
   let notInPriceBook = 0;
   let skipped = 0;
   let failed = 0;
+  let writeAttempts = 0;
+  let writeFailures = 0;
+  // Two guards on purpose: a successful fetch must not reset the streak of failed DB writes (and vice versa).
+  const fetchGuard = createFailureGuard(MAX_CONSECUTIVE_FAILURES, 'jauserve fetch');
+  const writeGuard = createFailureGuard(MAX_CONSECUTIVE_FAILURES, 'jauserve writes');
 
   for (const { url, categoryId } of pending) {
+    let stage: 'fetch' | 'write' = 'fetch';
     try {
       const pid = pidFromUrl(url);
       if (!pid) {
@@ -372,6 +398,8 @@ async function main() {
       }
 
       const parsed = await fetchProductVariation(pid, storeCookie);
+      fetchGuard.success();
+      stage = 'write';
       if (!parsed) {
         console.warn(`  [no product data / HTTP error] ${url}`);
         skipped++;
@@ -410,10 +438,8 @@ async function main() {
             isNew = result.isNew;
             if (result.isNew) {
               created++;
-              // Set the real, retailer-confirmed EAN directly — more reliable
-              // than findOrCreateProduct's own best-effort Cosmos name-search.
-              // Guarded the same as Cosmos enrichment, so whichever write
-              // lands first wins without clobbering the other.
+              // Set the real, retailer-confirmed EAN directly; guarded so it
+              // never clobbers an EAN that is already set.
               await db.updateProductIfNull(productId, 'ean', { ean: parsed.ean });
             } else {
               matchedByFuzzy++;
@@ -433,7 +459,8 @@ async function main() {
           await db.updateProductIfNull(productId, 'image_url', { image_url: parsed.imageUrl });
         }
 
-        await db.upsertStorePrice({
+        writeAttempts++;
+        const written = await db.upsertStorePrice({
           productId,
           storeId: store.id,
           price,
@@ -442,6 +469,10 @@ async function main() {
           confidence: 1.0,
           validUntil: null,
         });
+        if (!written) {
+          writeFailures++;
+          throw new Error('store_prices write failed');
+        }
 
         if (parsed.isPromo && parsed.originalPrice != null) {
           await db.syncCrawlerPromotion({
@@ -457,10 +488,17 @@ async function main() {
         );
       }
 
+      if (!DRY_RUN) writeGuard.success();
       console.log(`  [${parsed.name}] R$ ${price.toFixed(2)}${parsed.ean ? ` (EAN ${parsed.ean})` : ' (sem EAN)'}${parsed.isPromo ? ' [OFERTA]' : ''}`);
     } catch (err) {
-      console.warn(`  [error] ${url}: ${err instanceof Error ? err.message : err}`);
+      const reason = err instanceof Error ? err.message : String(err);
+      console.warn(`  [error] ${url}: ${reason}`);
       failed++;
+      // Not added to `processed`, so a resumed run retries it. The guard throws after N in a row
+      // (WAF block, dead DB connection) instead of marking thousands of URLs processed with no price.
+      (stage === 'fetch' ? fetchGuard : writeGuard).failure(reason);
+      await sleep(DELAY_MS);
+      continue;
     }
 
     processed.add(url);
@@ -477,7 +515,7 @@ async function main() {
   console.log(`  New products created: ${created}`);
   console.log(`  Not in Matão price book (skipped): ${notInPriceBook}`);
   console.log(`  Skipped (no product data found): ${skipped}`);
-  console.log(`  Failed: ${failed}`);
+  console.log(`  Failed: ${failed} (${writeFailures} of them store_prices writes)`);
   console.log(`Total processed across all runs: ${processed.size} / ${allUrls.length}`);
   console.log(`Review file: ${REVIEW_FILE}`);
   if (DRY_RUN) console.log('\nDRY_RUN is true — nothing was written to the database. Review the CSV, then set DRY_RUN = false to apply.');
@@ -493,7 +531,12 @@ async function main() {
     console.log('Full catalog covered — checkpoint cleared so the next run does a fresh refresh.');
   }
   console.log('════════════════════════════════════');
-  await finishScrapeSanity(db, { retailer: 'jauserve', storeId: store.id, runStartedAt, previous: previousCount, skip: DRY_RUN || limitArg() !== undefined });
+  await finishScrapeSanity(db, { retailer: 'jauserve', storeId: store.id, runStartedAt, previous: previousCount, incompleteDepartments: incompleteCategories, skip: DRY_RUN || limitArg() !== undefined });
+  const writeFailure = checkWriteFailures({ retailer: 'jauserve', failed: writeFailures, attempted: writeAttempts });
+  if (writeFailure) {
+    console.log(`::error::${writeFailure}`);
+    process.exitCode = 1;
+  }
   if (directClient) await directClient.end();
 }
 
