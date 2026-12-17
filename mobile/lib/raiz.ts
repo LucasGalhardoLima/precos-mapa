@@ -1,6 +1,6 @@
 import type { TrackedRow } from '@/hooks/use-tracked-summary';
 import { mapSearchRow, type RawSearchRow } from '@/hooks/use-search';
-import type { SizeFilter } from '@/lib/onboarding';
+import { displayProductName, type OnboardingItem, type SizeFilter } from '@/lib/onboarding';
 
 function normalize(s: string): string {
   return s
@@ -100,4 +100,43 @@ export function raizBodyState(input: { rowCount: number; isLoading: boolean; syn
   if (input.readFailed) return 'read-failed';
   if (input.isLoading) return 'loading';
   return 'dia-zero';
+}
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+// Matão runs on BRT (UTC−3, no daylight saving since 2019); the scrapers' round is at 03:00 there.
+const BRT_OFFSET = 3 * HOUR;
+const ROUND_HOUR = 3 * HOUR;
+
+// Start of the price round in effect at `now`: the latest 03:00 in Matão.
+// shortcut: the round counts from 03:00 itself, not from when the scrapers
+// actually finish — upgrade: compare against the newest last_price_date seen.
+export function roundStart(now: number): number {
+  const local = now - BRT_OFFSET;
+  let start = Math.floor(local / DAY) * DAY + ROUND_HOUR;
+  if (local < start) start -= DAY;
+  return start + BRT_OFFSET;
+}
+
+// Name of an onboarding item before any price (prancha 5a), same rule as
+// trackedItemName: a pinned product shows its own name and size, a generic
+// item its category and default size, no brand.
+export function onboardingItemName(item: OnboardingItem): string {
+  const p = item.product;
+  if (!p) return `${item.label} · ${item.size}`;
+  return p.size ? `${displayProductName(p.name, p.size)} · ${p.size}` : p.name;
+}
+
+// What Raiz can show before the network answers, from what the device has:
+// - a summary saved in the current round opens as is, no skeleton (5b);
+// - an older summary only lends its item names to the skeleton (5a);
+// - with no summary yet, the onboarding choices name the items.
+export function raizFromDevice(
+  saved: { data: TrackedRow[]; timestamp: number } | null,
+  onboardingItems: readonly OnboardingItem[] | null,
+  now: number,
+): { rows: TrackedRow[] | null; names: string[] } {
+  if (saved && saved.timestamp >= roundStart(now)) return { rows: saved.data, names: saved.data.map((r) => r.itemName) };
+  if (saved) return { rows: null, names: saved.data.map((r) => r.itemName) };
+  return { rows: null, names: (onboardingItems ?? []).map(onboardingItemName) };
 }

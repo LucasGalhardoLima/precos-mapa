@@ -128,24 +128,26 @@ export async function runSearch(
 // return '[]' server-side).
 export function useSearch({ query, userLat, userLng, pageSize = 30 }: UseSearchParams) {
   const [results, setResults] = useState<SearchResult[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((a) => a + 1), []);
 
+  const trimmed = query.trim();
+  // Searching is derived from "which request has settled", not a flag set in
+  // the effect: the prancha 5e clock (old rows for 300 ms, then skeleton) must
+  // start in the very render the text changes, and the first render of a new
+  // query must not read as "settled, nothing found" for a frame.
+  const requestKey = trimmed.length >= 2 ? `${trimmed}|${userLat}|${userLng}|${pageSize}|${attempt}` : null;
+  const [settledKey, setSettledKey] = useState<string | null>(null);
+  const isSearching = requestKey !== null && settledKey !== requestKey;
+
   useEffect(() => {
-    const trimmed = query.trim();
     if (trimmed.length < 2) {
       setResults([]);
-      setIsSearching(false);
       setError(null);
       return;
     }
 
-    setIsSearching(true);
-    // A new query (or "tentar de novo") must not keep showing the previous
-    // query's "Sem conexão" while its own request is in flight.
-    setError(null);
     let cancelled = false;
 
     const timer = setTimeout(async () => {
@@ -163,14 +165,23 @@ export function useSearch({ query, userLat, userLng, pageSize = 30 }: UseSearchP
 
       setError(outcome.error);
       setResults(outcome.results);
-      setIsSearching(false);
+      setSettledKey(requestKey);
     }, 200);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, userLat, userLng, pageSize, attempt]);
+  }, [trimmed, userLat, userLng, pageSize, attempt, requestKey]);
 
-  return { results, isSearching, error, retry };
+  return {
+    // Old rows stay while the next search runs (prancha 5e); a query too short
+    // to search shows none.
+    results: requestKey ? results : [],
+    isSearching,
+    // A new query (or "tentar de novo") must not keep showing the previous
+    // query's "Sem conexão" while its own request is in flight.
+    error: isSearching ? null : error,
+    retry,
+  };
 }

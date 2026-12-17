@@ -161,7 +161,7 @@ export default function SettingsScreen() {
                   item.productId
                     ? () => {
                         track('settings_item_opened', { productId: item.productId! });
-                        router.push(`/product/${item.productId}`);
+                        router.push({ pathname: '/product/[id]', params: { id: item.productId!, name: item.name } });
                       }
                     : undefined
                 }

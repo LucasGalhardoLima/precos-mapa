@@ -8,6 +8,7 @@ import type { TrackedRow } from '@/hooks/use-tracked-summary';
 function row(overrides: Partial<TrackedRow> = {}): TrackedRow {
   return {
     key: 'k',
+    itemName: 'Arroz · 5 kg',
     productId: 'p',
     name: 'Arroz',
     size: '5 kg',

@@ -1,9 +1,12 @@
-import { Modal, View, Text, Pressable, ActivityIndicator, StyleSheet } from 'react-native';
+import { Modal, View, Text, Pressable, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, typography, radii, spacing } from '../constants/tokens';
 import { ListRow } from './list-row';
 import { BackLink } from './back-link';
 import { ChainLogo } from './chain-logo';
+import { SkeletonRows } from './skeleton';
+import { FadeInContent } from './fade-in-content';
+import { useLoadPhase } from '../hooks/use-load-phase';
 import type { NearbyStore } from '../hooks/use-stores';
 
 interface StorePickerSheetProps {
@@ -30,27 +33,32 @@ export function StorePickerSheet({ visible, stores, isLoading, onClose, onPick }
           </View>
           <Text style={styles.title}>Trocar mercado</Text>
 
-          {isLoading ? (
-            <View style={styles.loading}>
-              <ActivityIndicator color={colors.brand} />
-            </View>
-          ) : (
-            <View style={styles.rows}>
-              {stores.map((s) => (
-                <ListRow
-                  key={s.chainLabel}
-                  title={s.chainLabel}
-                  leading={<ChainLogo chain={s.chainLabel} color={colors.ink} />}
-                  subtitle={s.distanceKm != null ? `${s.distanceKm.toFixed(1).replace('.', ',')} km` : undefined}
-                  chevron
-                  onPress={() => onPick(s.chainLabel)}
-                />
-              ))}
-            </View>
-          )}
+          <StoreRows stores={stores} isLoading={isLoading} onPick={onPick} />
         </View>
       </View>
     </Modal>
+  );
+}
+
+// Its own component so the load clock starts when the sheet opens (Modal
+// mounts its children only while visible): the sheet rises at once with its
+// real title, and the skeleton enters only after 300 ms (prancha 5c).
+function StoreRows({ stores, isLoading, onPick }: Pick<StorePickerSheetProps, 'stores' | 'isLoading' | 'onPick'>) {
+  const { phase, fadeIn } = useLoadPhase(isLoading);
+  if (isLoading) return phase === 'waiting' ? null : <SkeletonRows thumbnail />;
+  return (
+    <FadeInContent animate={fadeIn} style={styles.rows}>
+      {stores.map((s) => (
+        <ListRow
+          key={s.chainLabel}
+          title={s.chainLabel}
+          leading={<ChainLogo chain={s.chainLabel} color={colors.ink} />}
+          subtitle={s.distanceKm != null ? `${s.distanceKm.toFixed(1).replace('.', ',')} km` : undefined}
+          chevron
+          onPress={() => onPick(s.chainLabel)}
+        />
+      ))}
+    </FadeInContent>
   );
 }
 
@@ -83,11 +91,6 @@ const styles = StyleSheet.create({
   title: {
     ...typography.phrase,
     color: colors.ink,
-  },
-  loading: {
-    height: 120,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   rows: {
     gap: spacing.sm,

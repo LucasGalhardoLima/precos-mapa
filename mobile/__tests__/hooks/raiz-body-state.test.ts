@@ -1,4 +1,5 @@
 // mobile/__tests__/hooks/raiz-body-state.test.ts
+jest.mock('@react-native-async-storage/async-storage', () => require('@react-native-async-storage/async-storage/jest/async-storage-mock'));
 jest.mock('@/lib/supabase', () => ({ supabase: { from: jest.fn() } }));
 
 import { raizBodyState } from '@/lib/raiz';

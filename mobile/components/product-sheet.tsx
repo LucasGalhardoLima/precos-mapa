@@ -1,4 +1,4 @@
-import { Modal, View, Text, Pressable, ScrollView, ActivityIndicator, StyleSheet } from 'react-native';
+import { Modal, View, Text, Pressable, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, typography, radii, spacing } from '../constants/tokens';
 import { ListRow } from './list-row';
@@ -6,7 +6,10 @@ import { EmptyCard } from './empty-card';
 import { FilledButton } from './filled-button';
 import { TextLink } from './text-link';
 import { BackLink } from './back-link';
-import { useItemProducts } from '../hooks/use-item-products';
+import { SkeletonRows } from './skeleton';
+import { FadeInContent } from './fade-in-content';
+import { useLoadPhase } from '../hooks/use-load-phase';
+import { useItemProducts, type ItemProductsStatus } from '../hooks/use-item-products';
 import { displayProductName, parseDefaultSize, type GenericItem, type PinnedProduct } from '../lib/onboarding';
 
 interface ProductSheetProps {
@@ -27,7 +30,6 @@ export function ProductSheet({ visible, item, onClose, onPick }: ProductSheetPro
   // Only claim a size when the list was actually filtered by it ("12 rolos"
   // and "kg" have no counterpart in the catalog's size columns).
   const title = item ? (parseDefaultSize(item.size) ? `${item.label} · ${item.size}` : item.label) : '';
-  const showEmpty = status === 'error' || (status === 'ready' && products.length === 0);
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -39,43 +41,71 @@ export function ProductSheet({ visible, item, onClose, onPick }: ProductSheetPro
           </View>
           <Text style={styles.title}>{title}</Text>
 
-          {status === 'loading' || status === 'idle' ? (
-            <View style={styles.loading}>
-              <ActivityIndicator color={colors.brand} />
-            </View>
-          ) : null}
-
-          {status === 'ready' && products.length > 0 ? (
-            <ScrollView contentContainerStyle={styles.rows} showsVerticalScrollIndicator={false}>
-              {products.map((p) => (
-                <ListRow
-                  key={p.id}
-                  title={displayProductName(p.name, p.size)}
-                  subtitle={p.size ?? undefined}
-                  imageUrl={p.imageUrl}
-                  chevron
-                  onPress={() => onPick(p)}
-                />
-              ))}
-            </ScrollView>
-          ) : null}
-
-          {showEmpty ? (
-            <View style={styles.empty}>
-              <EmptyCard>
-                {status === 'error'
-                  ? 'Não conseguimos carregar agora.'
-                  : `Não achamos ${title} no catálogo dos 4 mercados de Matão.`}
-              </EmptyCard>
-              <FilledButton label="Manter genérico ›" onPress={onClose} />
-              <View style={styles.centered}>
-                <TextLink label="tentar de novo" onPress={retry} />
-              </View>
-            </View>
-          ) : null}
+          <ProductSheetBody title={title} products={products} status={status} retry={retry} onClose={onClose} onPick={onPick} />
         </View>
       </View>
     </Modal>
+  );
+}
+
+// Its own component so the load clock starts when the sheet opens (Modal
+// mounts its children only while visible): title and "voltar" are real at
+// once, the skeleton enters only after 300 ms (prancha 5d), and
+// 8 s with no answer falls to the sheet's existing failure state.
+function ProductSheetBody({
+  title,
+  products,
+  status,
+  retry,
+  onClose,
+  onPick,
+}: {
+  title: string;
+  products: PinnedProduct[];
+  status: ItemProductsStatus;
+  retry: () => void;
+  onClose: () => void;
+  onPick: (product: PinnedProduct) => void;
+}) {
+  const loading = status === 'loading' || status === 'idle';
+  const { phase, fadeIn, restart } = useLoadPhase(loading);
+  const failed = status === 'error' || phase === 'offline';
+
+  if (loading && !failed) return phase === 'skeleton' ? <SkeletonRows thumbnail /> : null;
+
+  if (failed || products.length === 0) {
+    return (
+      <View style={styles.empty}>
+        <EmptyCard>{failed ? 'Não conseguimos carregar agora.' : `Não achamos ${title} no catálogo dos 4 mercados de Matão.`}</EmptyCard>
+        <FilledButton label="Manter genérico ›" onPress={onClose} />
+        <View style={styles.centered}>
+          <TextLink
+            label="tentar de novo"
+            onPress={() => {
+              restart();
+              retry();
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <FadeInContent animate={fadeIn} style={styles.list}>
+      <ScrollView contentContainerStyle={styles.rows} showsVerticalScrollIndicator={false}>
+        {products.map((p) => (
+          <ListRow
+            key={p.id}
+            title={displayProductName(p.name, p.size)}
+            subtitle={p.size ?? undefined}
+            imageUrl={p.imageUrl}
+            chevron
+            onPress={() => onPick(p)}
+          />
+        ))}
+      </ScrollView>
+    </FadeInContent>
   );
 }
 
@@ -110,10 +140,9 @@ const styles = StyleSheet.create({
     ...typography.phrase,
     color: colors.ink,
   },
-  loading: {
-    height: 120,
-    alignItems: 'center',
-    justifyContent: 'center',
+  // Lets the ScrollView shrink inside the sheet's maxHeight.
+  list: {
+    flexShrink: 1,
   },
   rows: {
     gap: spacing.sm,
