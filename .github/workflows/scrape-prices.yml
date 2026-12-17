@@ -14,7 +14,7 @@ name: Scrape retailer prices
 
 on:
   schedule:
-    - cron: '0 6 * * *' # 03:00 BRT — ahead of the app's own process-import cron (05:00 UTC)
+    - cron: '0 6 * * *' # 03:00 BRT — runs 1h AFTER the app's own process-import cron (05:00 UTC, scheduled outside this repo's workflows), not ahead of it
   workflow_dispatch:
     inputs:
       retailer:
@@ -22,6 +22,18 @@ on:
         type: choice
         default: all
         options: [all, amarelinha, jauserve, savegnago, tenda-atacado]
+
+# Least privilege: no job here writes to the repo (artifact upload and the
+# curl to the Edge Function need no GITHUB_TOKEN scopes).
+permissions:
+  contents: read
+
+# A manual dispatch overlapping the cron run (Jaú Serve alone can take up to
+# 330 min) would write the same rows twice. Queue instead of cancelling so a
+# half-finished scrape is never killed.
+concurrency:
+  group: scrape-prices
+  cancel-in-progress: false
 
 jobs:
   scrape:
@@ -80,11 +92,31 @@ jobs:
   notify:
     name: Notify tracked prices
     needs: scrape
+    # Must run even if some legs failed (see above), so the all-failed skip is
+    # a step-level check: needs.scrape.result is one value for the whole matrix
+    # ('failure' if any leg failed), so only the jobs API can tell "some legs
+    # failed" from "every leg failed".
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # list this run's jobs
     steps:
+      - name: Count successful scraper legs
+        id: legs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ok=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" --paginate \
+            --jq '[.jobs[] | select(.name | startswith("Scrape ")) | select(.conclusion == "success")] | length' \
+            | awk '{s+=$1} END{print s+0}')
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          if [ "$ok" -eq 0 ]; then
+            echo "::error::Every scraper leg failed or was skipped; skipping notify-tracked-price because prices were not refreshed."
+          fi
       - name: Call notify-tracked-price
+        if: steps.legs.outputs.ok != '0'
         run: |
           curl -fsS -X POST "$SUPABASE_URL/functions/v1/notify-tracked-price" \
             -H "Authorization: Bearer $EDGE_FUNCTION_SECRET" \
@@ -93,3 +125,31 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           EDGE_FUNCTION_SECRET: ${{ secrets.EDGE_FUNCTION_SECRET }}
+
+  # Cheap failure alert, no new secrets: names the failed legs in the run
+  # summary and as ::error:: annotations (visible on the run page and in
+  # GitHub's own failed-workflow notification email). A Slack/email push would
+  # need a webhook secret, deliberately not added here.
+  report-failures:
+    name: Report failed legs
+    needs: scrape
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Summarize failed legs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          failed=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs" --paginate \
+            --jq '.jobs[] | select(.name | startswith("Scrape ")) | select(.conclusion == "failure" or .conclusion == "timed_out") | .name')
+          echo "::error::Scraper legs failed: $(echo "$failed" | paste -sd, -)"
+          {
+            echo "### Failed scraper legs"
+            echo "$failed" | sed 's/^/- /'
+            echo
+            echo "Failure diagnostics are in this run's artifacts (scrape-failure-<retailer>)."
+          } >> "$GITHUB_STEP_SUMMARY"
