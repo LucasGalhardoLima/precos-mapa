@@ -21,4 +21,5 @@ export const spring = {
 // Esperas (temporizadores, não animação), em ms.
 export const wait = { skeleton: 300, staleRowsInSearch: 300, offline: 8000, undo: 5000 } as const;
 
-export const pressed = { rowOpacity: 0.6, linkOpacity: 0.5, buttonScale: 0.97, chipScale: 0.96 } as const;
+// Estado pressionado (prancha 7a). Com "Reduzir movimento" as escalas viram opacidade 0,6.
+export const pressed = { rowOpacity: 0.6, linkOpacity: 0.5, buttonScale: 0.97, chipScale: 0.96, reducedOpacity: 0.6 } as const;

@@ -31,9 +31,9 @@ export const colors = {
   // Dark-surface accent (mobile/CLAUDE.md "Superfície escura só no scanner",
   // exception: the transient 5 s undo bar in Ajustes, which the artifact
   // draws dark and uses this color for "desfazer"). In the scanner it is the
-  // laser-line color, given explicitly (spec 2026-09-23). The dark surface
-  // itself isn't a new token: app/scan.tsx reuses `ink` as its background,
-  // since the doc/artifact name no separate hex for it.
+  // laser-line color, given explicitly (spec 2026-09-23), and the color of the
+  // corners and frame once a code is read (prancha 7b). The dark surface
+  // itself is `dark.bg` below (prancha 9a).
   laser: '#7FD9C8',
   skeleton: '#E3E9E6', // barras do esqueleto de carregamento
   red: '#B4231B', // só erro/bloqueio

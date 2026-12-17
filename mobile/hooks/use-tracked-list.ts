@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { displayProductName, formatSize } from '@/lib/onboarding';
-import { trackedItemName, insertAt, removeAt, trackedListStatus, type TrackedListStatus } from '@/lib/ajustes';
+import { trackedItemName, insertAt, trackedListStatus, type TrackedListStatus } from '@/lib/ajustes';
 
 // Raw row as stored; kept whole so "desfazer" can put back exactly what was
 // removed (same id, target price and created_at), not a lookalike.
@@ -79,7 +79,9 @@ export function useTrackedList() {
       const index = items.findIndex((i) => i.id === id);
       if (index < 0) return null;
       const item = items[index]!;
-      setItems((cur) => removeAt(cur, index));
+      // By id, not by index: the index came from this render's list, and another
+      // removal may already have shifted the current one.
+      setItems((cur) => cur.filter((i) => i.id !== id));
       const { error } = await supabase.from('tracked_items').delete().eq('id', id);
       if (error) {
         setItems((cur) => insertAt(cur, item, index));

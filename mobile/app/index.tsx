@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, ScrollView, StyleSheet, Pressable, Linking, BackHandler } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import Animated from 'react-native-reanimated';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Settings, ScanLine } from 'lucide-react-native';
 import { colors, fontFamily, typography, spacing, targets, radii } from '../constants/tokens';
 import { SearchField } from '../components/search-field';
 import { ListRow } from '../components/list-row';
+import { PressableFeedback } from '../components/pressable-feedback';
 import { FilledButton } from '../components/filled-button';
 import { TextLink } from '../components/text-link';
 import { SkeletonBar, SkeletonRow, SkeletonRows } from '../components/skeleton';
 import { FadeInContent } from '../components/fade-in-content';
 import { SwapLayer } from '../components/swap-layer';
+import { appear, vanish } from '../components/motion-presets';
 import { useLoadPhase, type LoadPhase } from '../hooks/use-load-phase';
+import { useReveal } from '../hooks/use-reveal';
 import { wait } from '../constants/motion';
 import { useLocation } from '../hooks/use-location';
 import { useSearch, formatBRL } from '../hooks/use-search';
@@ -131,6 +135,7 @@ export default function RaizScreen() {
 
   const cap = keyboardVisible ? RESULTADO_TETO_TECLADO : RESULTADO_TETO_SEM_TECLADO;
   const [expanded, setExpanded] = useState(false);
+  const { linkLeaving, revealFrom, reveal } = useReveal(() => setExpanded(true));
   const visibleResults = expanded ? results : results.slice(0, cap);
   const hasMore = !expanded && results.length > cap;
 
@@ -195,7 +200,9 @@ export default function RaizScreen() {
             phase={searchLoad.phase}
             fadeIn={searchLoad.fadeIn}
             hasMore={hasMore}
-            onVerMais={() => setExpanded(true)}
+            onVerMais={() => reveal(visibleResults.length)}
+            linkLeaving={linkLeaving}
+            revealFrom={revealFrom}
             onProductPress={(id, name) => router.push({ pathname: '/product/[id]', params: { id, name } })}
             onBuscarSoPrimeira={() => setQuery(query.trim().split(/\s+/)[0] ?? '')}
             onScan={() => router.push('/scan')}
@@ -245,10 +252,10 @@ function SearchHeader({
       <View style={styles.searchFieldFlex}>
         <SearchField ref={searchFieldRef} value={query} onChangeText={onChangeText} onFocus={onFocus} onBlur={onBlur} />
       </View>
-      <Pressable style={styles.scanButton} onPress={onScan} accessibilityRole="button">
+      <PressableFeedback feedback="button" style={styles.scanButton} onPress={onScan} accessibilityRole="button">
         <ScanLine size={20} color="#fff" strokeWidth={2.2} />
         <Text style={styles.scanLabel}>Escanear</Text>
-      </Pressable>
+      </PressableFeedback>
     </View>
   );
 }
@@ -430,6 +437,8 @@ function ResultadoBody({
   fadeIn,
   hasMore,
   onVerMais,
+  linkLeaving,
+  revealFrom,
   onProductPress,
   onBuscarSoPrimeira,
   onScan,
@@ -444,6 +453,8 @@ function ResultadoBody({
   fadeIn: boolean;
   hasMore: boolean;
   onVerMais: () => void;
+  linkLeaving: boolean;
+  revealFrom: number | null;
   onProductPress: (id: string, name: string) => void;
   onBuscarSoPrimeira: () => void;
   onScan: () => void;
@@ -495,20 +506,29 @@ function ResultadoBody({
           <Text style={styles.blockLabelRight}>menor preço de hoje</Text>
         </View>
         <View style={styles.listBlock}>
-          {results.map((r) => (
-            <ListRow
-              key={r.productId}
-              title={r.name}
-              subtitle={r.hasPriceToday ? (r.singleStore ? `só no ${r.winnerStoreName}` : `menor no ${r.winnerStoreName}`) : 'sem preço hoje'}
-              imageUrl={r.imageUrl}
-              value={r.hasPriceToday && r.price != null ? formatBRL(r.price) : '—'}
-              muted={!r.hasPriceToday}
-              chevron
-              chevronColor={colors.brand}
-              onPress={() => onProductPress(r.productId, r.name)}
-            />
+          {/* 7e: the old rows keep their keys and never remount, so they don't
+              move and the scroll doesn't jump; only rows past `revealFrom`
+              appear, all together. */}
+          {results.map((r, i) => (
+            <Animated.View key={r.productId} entering={revealFrom !== null && i >= revealFrom ? appear : undefined}>
+              <ListRow
+                title={r.name}
+                subtitle={r.hasPriceToday ? (r.singleStore ? `só no ${r.winnerStoreName}` : `menor no ${r.winnerStoreName}`) : 'sem preço hoje'}
+                imageUrl={r.imageUrl}
+                value={r.hasPriceToday && r.price != null ? formatBRL(r.price) : '—'}
+                muted={!r.hasPriceToday}
+                chevron
+                chevronColor={colors.brand}
+                onPress={() => onProductPress(r.productId, r.name)}
+              />
+            </Animated.View>
           ))}
-          {hasMore && <TextLink label={`ver mais ${totalCount - results.length}`} onPress={onVerMais} />}
+          {hasMore && (
+            // Fades out (150 ms) only when tapped; a new search swaps it in a hard cut (6g).
+            <Animated.View exiting={linkLeaving ? vanish : undefined}>
+              <TextLink label={`ver mais ${totalCount - results.length}`} onPress={onVerMais} />
+            </Animated.View>
+          )}
         </View>
       </ScrollView>
     </FadeInContent>

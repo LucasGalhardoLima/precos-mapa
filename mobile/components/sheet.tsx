@@ -12,6 +12,9 @@ const DragContext = createContext<GestureType | null>(null);
 interface SheetProps {
   visible: boolean;
   onClose: () => void;
+  // A folha terminou de descer (ou de sumir). O que muda na tela de baixo por
+  // causa da folha espera por isto, para o olho ver o que mudou (7c, 7g).
+  onClosed?: () => void;
   // Quanto o teclado cobre (iOS: o teclado sobe por cima da janela do Modal).
   keyboardInset?: number;
   style?: StyleProp<ViewStyle>;
@@ -23,7 +26,7 @@ interface SheetProps {
 // vez de @gorhom/bottom-sheet: o Modal já dá "voltar do Android fecha a folha sem
 // desempilhar a tela de baixo" e bloqueia o gesto de borda da tela de baixo.
 // Com "Reduzir movimento": opacidade em 200 ms, e o soltar do arrasto em corte seco.
-export function Sheet({ visible, onClose, keyboardInset = 0, style, children }: SheetProps) {
+export function Sheet({ visible, onClose, onClosed, keyboardInset = 0, style, children }: SheetProps) {
   const { height: windowHeight } = useWindowDimensions();
   const reduce = useReduceMotion();
   const [mounted, setMounted] = useState(visible);
@@ -32,6 +35,8 @@ export function Sheet({ visible, onClose, keyboardInset = 0, style, children }: 
   const sheetHeight = useSharedValue(0);
   const dragStart = useSharedValue(0);
   const closedByDrag = useRef(false);
+  const onClosedRef = useRef(onClosed);
+  onClosedRef.current = onClosed;
 
   // O conteúdo congela durante a saída: o pai já limpou o item/dados ao fechar
   // e a folha não pode esvaziar enquanto desce.
@@ -43,6 +48,7 @@ export function Sheet({ visible, onClose, keyboardInset = 0, style, children }: 
   const unmount = () => {
     closedByDrag.current = false;
     setMounted(false);
+    onClosedRef.current?.();
   };
 
   useEffect(() => {

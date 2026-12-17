@@ -15,16 +15,17 @@ interface StorePickerSheetProps {
   stores: NearbyStore[];
   isLoading: boolean;
   onClose: () => void;
+  onClosed?: () => void;
   onPick: (chainLabel: string) => void;
 }
 
 // Folha "trocar" (Resposta, ONDE) — os 4 mercados, sobre a mesma Sheet das
 // outras folhas (prancha 6f).
-export function StorePickerSheet({ visible, stores, isLoading, onClose, onPick }: StorePickerSheetProps) {
+export function StorePickerSheet({ visible, stores, isLoading, onClose, onClosed, onPick }: StorePickerSheetProps) {
   const insets = useSafeAreaInsets();
 
   return (
-    <Sheet visible={visible} onClose={onClose} style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.xl) }]}>
+    <Sheet visible={visible} onClose={onClose} onClosed={onClosed} style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.xl) }]}>
       <SheetDragZone>
         <View style={styles.dragZone}>
           <View style={styles.header}>

@@ -18,7 +18,7 @@ describe('motion tokens (prancha 9a)', () => {
   });
   it('has waits and pressed values', () => {
     expect(wait).toEqual({ skeleton: 300, staleRowsInSearch: 300, offline: 8000, undo: 5000 });
-    expect(pressed).toEqual({ rowOpacity: 0.6, linkOpacity: 0.5, buttonScale: 0.97, chipScale: 0.96 });
+    expect(pressed).toEqual({ rowOpacity: 0.6, linkOpacity: 0.5, buttonScale: 0.97, chipScale: 0.96, reducedOpacity: 0.6 });
   });
 });
 

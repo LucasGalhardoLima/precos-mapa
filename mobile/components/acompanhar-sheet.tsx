@@ -5,6 +5,7 @@ import { colors, fontFamily, typography, radii, spacing, targets, borderWidth, t
 import { BlockLabel } from './block-label';
 import { Sheet, SheetDragZone } from './sheet';
 import { FilledButton } from './filled-button';
+import { PressableFeedback } from './pressable-feedback';
 import { TextLink } from './text-link';
 import { formatBRL } from '../hooks/use-search';
 
@@ -26,6 +27,7 @@ interface AcompanharSheetProps {
   // The last save did not go through; the sheet stays open and says so.
   saveFailed: boolean;
   onClose: () => void;
+  onClosed?: () => void;
   onTrackWithAlert: (targetPrice: number) => void;
   onTrackWithoutAlert: () => void;
 }
@@ -45,6 +47,7 @@ export function AcompanharSheet({
   isSubmitting,
   saveFailed,
   onClose,
+  onClosed,
   onTrackWithAlert,
   onTrackWithoutAlert,
 }: AcompanharSheetProps) {
@@ -85,6 +88,7 @@ export function AcompanharSheet({
     <Sheet
       visible={visible}
       onClose={onClose}
+      onClosed={onClosed}
       keyboardInset={keyboardHeight}
       style={[styles.sheet, { paddingBottom: keyboardHeight > 0 ? spacing.xl : Math.max(insets.bottom, spacing.xl) }]}
     >
@@ -99,9 +103,9 @@ export function AcompanharSheet({
           <View style={styles.handle} />
           <View style={styles.header}>
             <Text style={styles.title}>{title}</Text>
-            <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Fechar" hitSlop={8} style={styles.closeTarget}>
+            <PressableFeedback feedback="link" onPress={onClose} accessibilityRole="button" accessibilityLabel="Fechar" hitSlop={8} style={styles.closeTarget}>
               <Text style={styles.closeLabel}>fechar</Text>
-            </Pressable>
+            </PressableFeedback>
           </View>
         </View>
       </SheetDragZone>

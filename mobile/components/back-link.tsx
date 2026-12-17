@@ -1,4 +1,5 @@
-import { Pressable, Text, StyleSheet, type GestureResponderEvent } from 'react-native';
+import { Text, StyleSheet, type GestureResponderEvent } from 'react-native';
+import { PressableFeedback } from './pressable-feedback';
 import { ChevronLeft } from 'lucide-react-native';
 import { colors, fontFamily, targets } from '../constants/tokens';
 
@@ -10,10 +11,10 @@ interface BackLinkProps {
 // target, 16/600 brand-ink, chevron-left in the same color.
 export function BackLink({ onPress }: BackLinkProps) {
   return (
-    <Pressable onPress={onPress} style={styles.link} accessibilityRole="button" accessibilityLabel="Voltar">
+    <PressableFeedback feedback="link" onPress={onPress} style={styles.link} accessibilityRole="button" accessibilityLabel="Voltar">
       <ChevronLeft size={20} color={colors.brandInk} strokeWidth={2.4} />
       <Text style={styles.label}>voltar</Text>
-    </Pressable>
+    </PressableFeedback>
   );
 }
 

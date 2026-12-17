@@ -1,7 +1,10 @@
-import { View, Text, Pressable, StyleSheet, type GestureResponderEvent } from 'react-native';
+import { View, Text, StyleSheet, type GestureResponderEvent } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { colors, fontFamily, radii, borderWidth, spacing, tabularNums } from '../constants/tokens';
 import { formatBRL } from '../hooks/use-search';
 import { ChainLogo } from './chain-logo';
+import { PressableFeedback } from './pressable-feedback';
+import { appear } from './motion-presets';
 
 interface StoreRowProps {
   storeName: string;
@@ -15,6 +18,9 @@ interface StoreRowProps {
   // nenhum vencedor, nenhum selo" — no badges even if isWinner/isHere are
   // true, name/price drop to secondary gray, border never colors.
   muted?: boolean;
+  // Troca de mercado (7g): o "você está aqui" que chega aparece suave em vez
+  // de em corte seco. Preço e ordem nunca animam.
+  animateHere?: boolean;
 }
 
 // One line of the ONDE block (Resposta, artifact 3a–3d). Distinct from
@@ -22,11 +28,16 @@ interface StoreRowProps {
 // default=border) and two different badge shapes — a standalone pill
 // ("menor preço") vs. a combined here+winner pill ("◉ você está aqui ·
 // menor preço") — which ListRow's single fixed-style subtitle can't express.
-export function StoreRow({ storeName, distanceKm, price, isWinner, isHere, freshnessLabel, onSwap, muted }: StoreRowProps) {
-  const borderColor = muted ? colors.border : isWinner ? colors.brand : isHere ? colors.ink : colors.border;
+export function StoreRow({ storeName, distanceKm, price, isWinner, isHere, freshnessLabel, onSwap, muted, animateHere }: StoreRowProps) {
+  const borderColor = muted ? colors.border : isWinner ? colors.brand : colors.border;
+  // The dark "você está aqui" border is its own layer so it can fade in (7g)
+  // while the row itself, and its price, stay put.
+  const hereBorder = !muted && !isWinner && isHere;
+  const hereEntering = animateHere ? appear : undefined;
 
   return (
     <View style={[styles.row, { borderColor }]}>
+      {hereBorder && <Animated.View pointerEvents="none" style={styles.hereBorder} entering={hereEntering} />}
       {/* Ink normally; gray once the price is not from the last round ("há N dias") or the row is muted. */}
       <ChainLogo chain={storeName} color={muted || freshnessLabel ? colors.secondary : colors.ink} />
       <View style={styles.textColumn}>
@@ -37,19 +48,19 @@ export function StoreRow({ storeName, distanceKm, price, isWinner, isHere, fresh
         {muted ? (
           freshnessLabel ? <Text style={styles.freshness}>{freshnessLabel}</Text> : null
         ) : isHere && isWinner ? (
-          <View style={styles.hereWinnerBadge}>
+          <Animated.View style={styles.hereWinnerBadge} entering={hereEntering}>
             <Text style={styles.hereWinnerBadgeText}>◉ você está aqui · menor preço</Text>
-          </View>
+          </Animated.View>
         ) : isHere ? (
           // A row of siblings, not a Pressable nested inside the Text: a View
           // inside Text drops the parent's font size and sits off its baseline
           // ("trocar ›" came out bigger and higher than the words before it).
-          <View style={styles.hereLine}>
+          <Animated.View style={styles.hereLine} entering={hereEntering}>
             <Text style={styles.hereText}>você está aqui ·</Text>
-            <Pressable onPress={onSwap} hitSlop={8}>
+            <PressableFeedback feedback="link" onPress={onSwap} hitSlop={8}>
               <Text style={styles.swapLink}>trocar ›</Text>
-            </Pressable>
-          </View>
+            </PressableFeedback>
+          </Animated.View>
         ) : isWinner ? (
           <View style={styles.winnerBadge}>
             <Text style={styles.winnerBadgeText}>menor preço</Text>
@@ -74,6 +85,17 @@ const styles = StyleSheet.create({
     borderRadius: radii.md,
     paddingVertical: spacing.md,
     paddingHorizontal: spacing.lg,
+  },
+  // Over the row's own 1.5 px border: absolute offsets start inside the border.
+  hereBorder: {
+    position: 'absolute',
+    top: -borderWidth,
+    left: -borderWidth,
+    right: -borderWidth,
+    bottom: -borderWidth,
+    borderWidth,
+    borderColor: colors.ink,
+    borderRadius: radii.md,
   },
   textColumn: {
     flex: 1,
