@@ -15,6 +15,7 @@ import { useMarketFreshness, MATAO_CHAIN_COUNT } from '../hooks/use-market-fresh
 import { useScanLookup } from '../hooks/use-scan-lookup';
 import { shouldProcessScan, resolveScanSurface, type ScanGateState, type ScanPhase } from '../lib/scan';
 import { searchFieldRef } from '../lib/search-focus';
+import { VIA_SCAN } from '../lib/transitions';
 
 const FRAME_SIZE = 260;
 const READ_PAUSE_MS = 300; // "moldura fecha em verde ~300 ms" before navigating
@@ -104,7 +105,8 @@ export default function ScanScreen() {
       track('scan_read', { productId: result.status === 'hit' ? result.productId : undefined, metadata: { ean: code, result: result.status } });
 
       if (result.status === 'hit') {
-        setTimeout(() => router.replace(`/product/${result.productId}`), READ_PAUSE_MS);
+        // replace, não push: a pilha fica Raiz → Resposta, nunca Raiz → Scanner → Resposta (6c).
+        setTimeout(() => router.replace({ pathname: '/product/[id]', params: { id: result.productId, via: VIA_SCAN } }), READ_PAUSE_MS);
       } else {
         track('scan_unknown_ean', { metadata: { ean: code } });
         setTimeout(() => {

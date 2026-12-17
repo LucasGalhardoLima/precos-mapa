@@ -1,6 +1,7 @@
-import { Modal, View, Text, Pressable, ScrollView, StyleSheet } from 'react-native';
+import { View, Text, ScrollView, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, typography, radii, spacing } from '../constants/tokens';
+import { Sheet, SheetDragZone } from './sheet';
 import { ListRow } from './list-row';
 import { EmptyCard } from './empty-card';
 import { FilledButton } from './filled-button';
@@ -32,19 +33,18 @@ export function ProductSheet({ visible, item, onClose, onPick }: ProductSheetPro
   const title = item ? (parseDefaultSize(item.size) ? `${item.label} · ${item.size}` : item.label) : '';
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.root}>
-        <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Fechar" />
-        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.xl) }]}>
+    <Sheet visible={visible} onClose={onClose} style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.xl) }]}>
+      <SheetDragZone>
+        <View style={styles.dragZone}>
           <View style={styles.header}>
             <BackLink onPress={onClose} />
           </View>
           <Text style={styles.title}>{title}</Text>
-
-          <ProductSheetBody title={title} products={products} status={status} retry={retry} onClose={onClose} onPick={onPick} />
         </View>
-      </View>
-    </Modal>
+      </SheetDragZone>
+
+      <ProductSheetBody title={title} products={products} status={status} retry={retry} onClose={onClose} onPick={onPick} />
+    </Sheet>
   );
 }
 
@@ -110,20 +110,6 @@ function ProductSheetBody({
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  // Ink at 40% over the screen; opacity on an empty view, so no rgba literal.
-  backdrop: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: colors.ink,
-    opacity: 0.4,
-  },
   sheet: {
     maxHeight: '85%',
     backgroundColor: colors.background,
@@ -131,6 +117,10 @@ const styles = StyleSheet.create({
     borderTopRightRadius: radii.lg,
     paddingHorizontal: 20,
     paddingTop: spacing.sm,
+    gap: spacing.md,
+  },
+  // O gap entre cabeçalho e título era do próprio painel; a zona de arrasto o leva junto.
+  dragZone: {
     gap: spacing.md,
   },
   header: {

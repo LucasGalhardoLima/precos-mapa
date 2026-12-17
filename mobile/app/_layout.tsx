@@ -9,6 +9,8 @@ import { colors, fontFamily, typography, spacing } from '../constants/tokens';
 import { FilledButton } from '../components/filled-button';
 import { TextLink } from '../components/text-link';
 import { clearInheritedLoginOnce } from '../lib/inherited-session';
+import { useReduceMotion } from '../hooks/use-reduce-motion';
+import { productScreenOptions, raizScreenOptions, scanScreenOptions, stackScreenOptions } from '../lib/transitions';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
@@ -17,6 +19,8 @@ export default function RootLayout() {
   useEffect(() => {
     clearInheritedLoginOnce();
   }, []);
+
+  const reduceMotion = useReduceMotion();
 
   const [fontsLoaded] = useFonts({
     Manrope_500Medium,
@@ -35,7 +39,15 @@ export default function RootLayout() {
     return <View style={{ flex: 1, backgroundColor: colors.background }} />;
   }
 
-  return <Stack screenOptions={{ headerShown: false }} />;
+  // Transições da prancha 6: empilhar/desempilhar e modal usam a animação nativa
+  // (fora dos tokens); "Reduzir movimento" troca todas por aparecer suave.
+  return (
+    <Stack screenOptions={{ headerShown: false, ...stackScreenOptions(reduceMotion) }}>
+      <Stack.Screen name="index" options={raizScreenOptions()} />
+      <Stack.Screen name="scan" options={scanScreenOptions(reduceMotion)} />
+      <Stack.Screen name="product/[id]" options={({ route }) => productScreenOptions(route.params as Record<string, unknown> | undefined, reduceMotion)} />
+    </Stack>
+  );
 }
 
 // Global error boundary (expo-router convention: a named `ErrorBoundary` export

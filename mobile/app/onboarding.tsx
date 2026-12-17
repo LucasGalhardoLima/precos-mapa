@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, Pressable, KeyboardAvoidingView, Platform, Linking, StyleSheet } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { View, Text, ScrollView, Pressable, KeyboardAvoidingView, Platform, Linking, StyleSheet, BackHandler } from 'react-native';
+import Animated, { FadeIn, FadeOut, LayoutAnimationConfig, ReduceMotion, SlideInLeft, SlideInRight } from 'react-native-reanimated';
 import { X } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -13,6 +14,9 @@ import { BackLink } from '../components/back-link';
 import { TextField } from '../components/text-field';
 import { ProductSheet } from '../components/product-sheet';
 import { PoupMark } from '../components/poup-mark';
+import { motion } from '../constants/motion';
+import { useReduceMotion } from '../hooks/use-reduce-motion';
+import { NATIVE_PUSH_MS, previousStep, stepDirection } from '../lib/transitions';
 import { useLocation } from '../hooks/use-location';
 import { useCities } from '../hooks/use-cities';
 import { useAnalytics } from '../hooks/use-analytics';
@@ -49,7 +53,33 @@ const SYNC_WAIT_MS = 8000;
 
 type Step = 'location' | 'city' | 'items' | 'outside';
 
+// A primeira montagem da tela não anima os passos (quem a anima é a pilha).
 export default function Onboarding() {
+  return (
+    <LayoutAnimationConfig skipEntering>
+      <OnboardingSteps />
+    </LayoutAnimationConfig>
+  );
+}
+
+// 6e: passo 1 → 2 é "empilhar lateral", mas os passos moram numa rota só e não
+// na pilha nativa, então o empilhar é emulado aqui: o passo novo entra por cima
+// (da direita; da esquerda ao voltar) e o antigo fica por baixo até ser coberto.
+// Com "Reduzir movimento" vira aparecer suave de 200 ms.
+function StepFrame({ direction, reduceMotion, children }: { direction: 'forward' | 'back'; reduceMotion: boolean; children: ReactNode }) {
+  const holdMs = reduceMotion ? motion.suave.duration : NATIVE_PUSH_MS;
+  const entering = reduceMotion
+    ? FadeIn.duration(motion.suave.duration).easing(motion.suave.easing).reduceMotion(ReduceMotion.Never)
+    : (direction === 'back' ? SlideInLeft : SlideInRight).duration(NATIVE_PUSH_MS).reduceMotion(ReduceMotion.Never);
+  const exiting = FadeOut.delay(holdMs).duration(1).reduceMotion(ReduceMotion.Never);
+  return (
+    <Animated.View style={styles.frame} entering={entering} exiting={exiting}>
+      <SafeAreaView style={styles.screen}>{children}</SafeAreaView>
+    </Animated.View>
+  );
+}
+
+function OnboardingSteps() {
   const router = useRouter();
   const { track, trackScreen } = useAnalytics();
   // autoRequest: false — the system dialog must only follow the tap below.
@@ -57,6 +87,25 @@ export default function Onboarding() {
   const { cities, isLoading: citiesLoading } = useCities();
 
   const [step, setStep] = useState<Step>('location');
+  const reduceMotion = useReduceMotion();
+  const lastStep = useRef<Step>(step);
+  const direction = useRef<'forward' | 'back'>('forward');
+  if (lastStep.current !== step) {
+    direction.current = stepDirection(lastStep.current, step);
+    lastStep.current = step;
+  }
+
+  // 2 → 1 é permitido (6e): o voltar do Android desfaz o passo. No passo 1 não
+  // há para onde voltar e o sistema sai do app.
+  useEffect(() => {
+    const back = previousStep(step);
+    if (!back) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setStep(back);
+      return true;
+    });
+    return () => sub.remove();
+  }, [step]);
   const [area, setArea] = useState<OnboardingArea>('covered');
   const [outsideCity, setOutsideCity] = useState('');
   const [query, setQuery] = useState('');
@@ -224,7 +273,7 @@ export default function Onboarding() {
 
   if (step === 'location') {
     return (
-      <SafeAreaView style={styles.screen}>
+      <StepFrame key={step} direction={direction.current} reduceMotion={reduceMotion}>
         <View style={styles.headerEmpty} />
         <View style={styles.locationBody}>
           <View style={styles.markArea}>
@@ -243,13 +292,13 @@ export default function Onboarding() {
           </View>
           <Text style={styles.footnote}>Só a cidade e o mercado mais perto. Sem cadastro.</Text>
         </View>
-      </SafeAreaView>
+      </StepFrame>
     );
   }
 
   if (step === 'city') {
     return (
-      <SafeAreaView style={styles.screen}>
+      <StepFrame key={step} direction={direction.current} reduceMotion={reduceMotion}>
         <View style={styles.headerBack}>
           <BackLink onPress={() => setStep('location')} />
         </View>
@@ -274,13 +323,13 @@ export default function Onboarding() {
             ) : null}
           </View>
         </ScrollView>
-      </SafeAreaView>
+      </StepFrame>
     );
   }
 
   if (step === 'items') {
     return (
-      <SafeAreaView style={styles.screen}>
+      <StepFrame key={step} direction={direction.current} reduceMotion={reduceMotion}>
         <View style={styles.headerSplit}>
           <Text style={styles.wordmark}>poup</Text>
           <TextLink label="Buscar agora" onPress={() => finish(true)} />
@@ -340,12 +389,12 @@ export default function Onboarding() {
           <FilledButton label={ctaLabel(selectedItems.length)} onPress={() => finish(false)} />
         </View>
         <ProductSheet visible={sheetOpen} item={sheetItem} onClose={() => setSheetOpen(false)} onPick={onPickProduct} />
-      </SafeAreaView>
+      </StepFrame>
     );
   }
 
   return (
-    <SafeAreaView style={styles.screen}>
+    <StepFrame key={step} direction={direction.current} reduceMotion={reduceMotion}>
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={styles.headerWordmark}>
           <Text style={styles.wordmark}>poup</Text>
@@ -386,13 +435,21 @@ export default function Onboarding() {
           </View>
         </View>
       </KeyboardAvoidingView>
-    </SafeAreaView>
+    </StepFrame>
   );
 }
 
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
+    backgroundColor: colors.background,
+  },
+  frame: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     backgroundColor: colors.background,
   },
   flex: {

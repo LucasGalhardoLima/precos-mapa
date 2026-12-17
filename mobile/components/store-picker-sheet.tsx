@@ -1,6 +1,7 @@
-import { Modal, View, Text, Pressable, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, typography, radii, spacing } from '../constants/tokens';
+import { Sheet, SheetDragZone } from './sheet';
 import { ListRow } from './list-row';
 import { BackLink } from './back-link';
 import { ChainLogo } from './chain-logo';
@@ -17,26 +18,24 @@ interface StorePickerSheetProps {
   onPick: (chainLabel: string) => void;
 }
 
-// Folha "trocar" (Resposta, ONDE) — os 4 mercados, mesmo padrão de Modal +
-// backdrop já usado em product-sheet.tsx (onboarding), não @gorhom/bottom-
-// sheet (instalado mas não usado em nenhuma tela nova ainda).
+// Folha "trocar" (Resposta, ONDE) — os 4 mercados, sobre a mesma Sheet das
+// outras folhas (prancha 6f).
 export function StorePickerSheet({ visible, stores, isLoading, onClose, onPick }: StorePickerSheetProps) {
   const insets = useSafeAreaInsets();
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.root}>
-        <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Fechar" />
-        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.xl) }]}>
+    <Sheet visible={visible} onClose={onClose} style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, spacing.xl) }]}>
+      <SheetDragZone>
+        <View style={styles.dragZone}>
           <View style={styles.header}>
             <BackLink onPress={onClose} />
           </View>
           <Text style={styles.title}>Trocar mercado</Text>
-
-          <StoreRows stores={stores} isLoading={isLoading} onPick={onPick} />
         </View>
-      </View>
-    </Modal>
+      </SheetDragZone>
+
+      <StoreRows stores={stores} isLoading={isLoading} onPick={onPick} />
+    </Sheet>
   );
 }
 
@@ -63,19 +62,6 @@ function StoreRows({ stores, isLoading, onPick }: Pick<StorePickerSheetProps, 's
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: colors.ink,
-    opacity: 0.4,
-  },
   sheet: {
     maxHeight: '85%',
     backgroundColor: colors.background,
@@ -83,6 +69,9 @@ const styles = StyleSheet.create({
     borderTopRightRadius: radii.lg,
     paddingHorizontal: 20,
     paddingTop: spacing.sm,
+    gap: spacing.md,
+  },
+  dragZone: {
     gap: spacing.md,
   },
   header: {

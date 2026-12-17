@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { View, Text, Image, ScrollView, StyleSheet, Linking } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
+import { useLocalSearchParams, useNavigation, useRouter, useFocusEffect, type NativeStackNavigationProp } from 'expo-router';
 import { colors, fontFamily, typography, spacing, targets, radii } from '../../constants/tokens';
 import { BackLink } from '../../components/back-link';
 import { BlockLabel } from '../../components/block-label';
@@ -26,6 +26,7 @@ import { triggerHaptic, triggerNotification } from '../../hooks/use-haptics';
 import { formatBRL } from '../../hooks/use-search';
 import { freshnessLabel, formatSize, nameWithSize, resolveSizeAlternatives, sizeOptionTappedPayload } from '../../lib/resposta';
 import { searchFieldRef } from '../../lib/search-focus';
+import { VIA_SCAN } from '../../lib/transitions';
 import { trackedRowLabel } from '../../lib/tracked-items';
 import { resolveHereStore } from '../../lib/ajustes';
 import { getPreferredChain, setPreferredChain } from '../../lib/preferred-store';
@@ -33,7 +34,8 @@ import { getPreferredChain, setPreferredChain } from '../../lib/preferred-store'
 export default function ProductScreen() {
   const router = useRouter();
   // `name` is what the origin row showed, so the loading header can be real (3e).
-  const { id, name: originName } = useLocalSearchParams<{ id: string; name?: string }>();
+  const { id, name: originName, via } = useLocalSearchParams<{ id: string; name?: string; via?: string }>();
+  const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const { latitude, longitude } = useLocation({ autoRequest: false });
   const { track, trackScreen, trackProductView, trackListAdd, trackAlertCreated } = useAnalytics();
 
@@ -60,6 +62,14 @@ export default function ProductScreen() {
   const [expanded, setExpanded] = useState(false);
   const [pickerVisible, setPickerVisible] = useState(false);
   const [acompanharVisible, setAcompanharVisible] = useState(false);
+
+  // Chegou do Scanner por replace (aparecer suave, 6c). A animação da tela é uma
+  // opção só, para entrar e para sair: terminada a entrada, solta o `via` para
+  // que "‹ voltar" volte a ser o desempilhar lateral.
+  useEffect(() => {
+    if (via !== VIA_SCAN) return;
+    return navigation.addListener('transitionEnd', () => router.setParams({ via: undefined }));
+  }, [via, navigation, router]);
 
   useEffect(() => {
     trackScreen('resposta');

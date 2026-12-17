@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, Pressable, Linking } from 'react-native';
+import { View, Text, ScrollView, StyleSheet, Pressable, Linking, BackHandler } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { Settings, ScanLine } from 'lucide-react-native';
@@ -10,6 +10,7 @@ import { FilledButton } from '../components/filled-button';
 import { TextLink } from '../components/text-link';
 import { SkeletonBar, SkeletonRow, SkeletonRows } from '../components/skeleton';
 import { FadeInContent } from '../components/fade-in-content';
+import { SwapLayer } from '../components/swap-layer';
 import { useLoadPhase, type LoadPhase } from '../hooks/use-load-phase';
 import { wait } from '../constants/motion';
 import { useLocation } from '../hooks/use-location';
@@ -23,6 +24,7 @@ import { syncWithin } from '../lib/onboarding-sync';
 import { supabaseSyncDeps } from '../lib/onboarding-sync-deps';
 import { computeTitlePhrase, raizBodyState, type RaizBodyState, type TitlePhrase } from '../lib/raiz';
 import { searchFieldRef } from '../lib/search-focus';
+import { resultadoSwap, shouldClearSearchOnBack } from '../lib/transitions';
 
 const RAIZ_TETO = 4;
 const RESULTADO_TETO_TECLADO = 5;
@@ -134,48 +136,36 @@ export default function RaizScreen() {
 
   const titlePhrase = useMemo(() => computeTitlePhrase(trackedRows), [trackedRows]);
 
+  // Android voltar com Resultado aberto limpa a busca (6g); sem Resultado o
+  // evento segue e o segundo voltar sai do app. Só enquanto a Raiz está em foco:
+  // com a Resposta por cima, o voltar é dela.
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+        if (!shouldClearSearchOnBack(resultadoActive)) return false;
+        setQuery('');
+        return true;
+      });
+      return () => sub.remove();
+    }, [resultadoActive]),
+  );
+  const swap = resultadoSwap(isSearching);
+
   if (!checkedOnboarding) return null;
 
   return (
     <SafeAreaView style={styles.screen}>
       <Header router={router} />
-      {showResultado ? (
-        <>
-          <SearchHeader
-            query={query}
-            onChangeText={setQuery}
-            onFocus={() => setKeyboardVisible(true)}
-            onBlur={() => setKeyboardVisible(false)}
-            onScan={() => router.push('/scan')}
-          />
-          <ResultadoBody
-            query={query}
-            results={visibleResults}
-            totalCount={results.length}
-            isSearching={isSearching}
-            phase={searchLoad.phase}
-            fadeIn={searchLoad.fadeIn}
-            hasMore={hasMore}
-            onVerMais={() => setExpanded(true)}
-            onProductPress={(id, name) => router.push({ pathname: '/product/[id]', params: { id, name } })}
-            onBuscarSoPrimeira={() => setQuery(query.trim().split(/\s+/)[0] ?? '')}
-            onScan={() => router.push('/scan')}
-            onOffline={!!searchError || searchLoad.phase === 'offline'}
-            onRetry={() => {
-              searchLoad.restart();
-              retrySearch();
-            }}
-          />
-        </>
-      ) : (
-        <>
-          <SearchHeader
-            query={query}
-            onChangeText={setQuery}
-            onFocus={() => setKeyboardVisible(true)}
-            onBlur={() => setKeyboardVisible(false)}
-            onScan={() => router.push('/scan')}
-          />
+      {/* O topo (marca, busca, Escanear) é fixo; só a área de baixo troca (6g). */}
+      <SearchHeader
+        query={query}
+        onChangeText={setQuery}
+        onFocus={() => setKeyboardVisible(true)}
+        onBlur={() => setKeyboardVisible(false)}
+        onScan={() => router.push('/scan')}
+      />
+      <View style={styles.content}>
+        <SwapLayer visible={!showResultado} enter="fade" exit={swap.raizExit}>
           <RaizBody
             trackedRows={trackedRows}
             bodyState={bodyState}
@@ -195,8 +185,28 @@ export default function RaizScreen() {
             // its own teto+"ver todos".
             onVerTodos={() => router.push('/settings')}
           />
-        </>
-      )}
+        </SwapLayer>
+        <SwapLayer visible={showResultado} enter={swap.resultadoEnter} enterDelay exit="fade">
+          <ResultadoBody
+            query={query}
+            results={visibleResults}
+            totalCount={results.length}
+            isSearching={isSearching}
+            phase={searchLoad.phase}
+            fadeIn={searchLoad.fadeIn}
+            hasMore={hasMore}
+            onVerMais={() => setExpanded(true)}
+            onProductPress={(id, name) => router.push({ pathname: '/product/[id]', params: { id, name } })}
+            onBuscarSoPrimeira={() => setQuery(query.trim().split(/\s+/)[0] ?? '')}
+            onScan={() => router.push('/scan')}
+            onOffline={!!searchError || searchLoad.phase === 'offline'}
+            onRetry={() => {
+              searchLoad.restart();
+              retrySearch();
+            }}
+          />
+        </SwapLayer>
+      </View>
     </SafeAreaView>
   );
 }
