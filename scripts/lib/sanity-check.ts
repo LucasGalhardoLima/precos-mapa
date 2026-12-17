@@ -40,10 +40,20 @@ export function reportScrapeSanity(result: SanityResult): boolean {
   return result.ok;
 }
 
-// Baseline = store_prices rows the previous run(s) touched in the last 72h (daily cron, so one missed day still counts).
-// 0 rows (first run, long gap) => null => the drop check is skipped.
-export async function previousSkuCount(db: ScraperDb, storeId: string): Promise<number | null> {
-  const n = await db.countStorePricesSince(storeId, new Date(Date.now() - 72 * 3_600_000).toISOString());
+// Baseline = rows written by the single most recent previous run, not everything touched in a time window (a 72h window is the
+// UNION of ~3 runs and baselined Amarelinha at 2241 vs a real single run of ~1378 — false "dropped 39%" on 2026-12-16/17).
+// updated_at is overwritten on each touch, so rows of the latest run cluster just before its max(updated_at): count the
+// RUN_CLUSTER_HOURS before that max. 0 rows (first run, long gap) => null => the drop check is skipped.
+// shortcut: runs are inferred from updated_at clustering, not recorded — a run longer than RUN_CLUSTER_HOURS is under-counted (lenient),
+// two runs closer than that merge into one (over-counted), and a failed/partial previous run becomes the baseline — upgrade: persist
+// per-run counts (a scrape_runs table, needs a migration approved by Lucas) and read the last successful one.
+const RUN_CLUSTER_HOURS = 6;
+export async function previousSkuCount(db: ScraperDb, storeId: string, now: Date = new Date()): Promise<number | null> {
+  const before = now.toISOString();
+  const latest = await db.latestStorePriceUpdateBefore(storeId, before);
+  if (!latest) return null;
+  const since = new Date(Date.parse(latest) - RUN_CLUSTER_HOURS * 3_600_000).toISOString();
+  const n = await db.countStorePricesSince(storeId, since, before);
   return n > 0 ? n : null;
 }
 
