@@ -115,7 +115,7 @@ O que fazer DEPOIS de lançar para evoluir rumo à oferta tipo InfoPrice.
 |------|---------|---------|
 | **Priorizar Cosmos por categoria** — focar tokens nos GTINs das categorias mais buscadas (alimentos, bebidas, higiene) em vez de sync genérico por data | Alto — garante que as categorias core tenham preço | Médio — precisa mudar a query do cron |
 | **Open Food Facts (OFF) como fallback** — já existe `scripts/enrich-from-off.ts` | Médio — traz imagens e dados nutricionais, raramente preço | Baixo — script já existe |
-| **Enrich via scraping de retailers** — já existe `scripts/enrich-images-from-retailers.ts` | Alto — imagens reais dos produtos | Médio — manutenção de seletores CSS |
+| **Enrich via scraping de retailers** — já existe `scripts/archive/enrich-images-from-retailers.ts` (arquivado) | Alto — imagens reais dos produtos | Médio — manutenção de seletores CSS |
 | **Crowdsource de preços (pós-lançamento)** — usuários confirmam/reportam preços | Muito alto — dados reais, atualizados, geolocalizados | Alto — precisa de UX de contribuição |
 | **NFC-e parsing** — usuário escaneia QR da nota fiscal | Muito alto — preço real de transação, todos os itens da compra, loja identificada | Alto — precisa de parser + UX + SEFAZ API |
 

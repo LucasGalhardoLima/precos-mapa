@@ -40,7 +40,7 @@
  * URLs and product pages, both explicitly published for crawling.
  *
  * Usage (Node 20+):
- *   npx tsx --env-file=.env.local scripts/enrich-images-from-retailers.ts
+ *   npx tsx --env-file=.env.local scripts/archive/enrich-images-from-retailers.ts
  *
  * Required env vars (same as other enrich-* scripts):
  *   NEXT_PUBLIC_SUPABASE_URL
@@ -54,7 +54,11 @@ import { resolve } from 'node:path';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
-const USER_AGENT = 'Mozilla/5.0 (compatible; PoupBot/1.0; +lima.galhardo@gmail.com)';
+// Optional SCRAPER_CONTACT (email or URL) lets site operators reach us; without it the UA carries no contact.
+const SCRAPER_CONTACT = process.env.SCRAPER_CONTACT?.trim();
+const USER_AGENT = SCRAPER_CONTACT
+  ? `Mozilla/5.0 (compatible; PoupBot/1.0; +${SCRAPER_CONTACT})`
+  : 'Mozilla/5.0 (compatible; PoupBot/1.0)';
 const DELAY_MS = 1000;
 const PHASE1_BATCH = 5000; // EAN lookups are cheap
 const PHASE2_BATCH = 300; // page renders are slow — bound per run, re-run to continue

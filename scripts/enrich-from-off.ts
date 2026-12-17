@@ -2,6 +2,9 @@
  * Enriches products with image_url and brand from Open Food Facts (OFF).
  * OFF allows ~100 req/min — use 700ms delay + backoff on 429.
  * Does NOT touch reference_price.
+ * Only fills fields that are currently null: an existing image_url/brand is never overwritten.
+ * Optional env SCRAPER_CONTACT (an email or URL) is appended to the User-Agent so OFF can
+ * reach the operator; without it a generic User-Agent is sent.
  *
  * Usage:
  *   node_modules/.bin/tsx scripts/enrich-from-off.ts
@@ -18,6 +21,11 @@ const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 const OFF_BASE         = 'https://world.openfoodfacts.org/api/v2/product';
 const DELAY_MS         = 700;  // ~85 req/min — stays under OFF's ~100/min limit
 const BATCH            = 2000;
+const MAX_429_RETRIES  = 5;
+const CONTACT          = process.env.SCRAPER_CONTACT?.trim();
+const USER_AGENT       = CONTACT ? `Poup-Price-App/1.0 (${CONTACT})` : 'Poup-Price-App/1.0';
+
+type Candidate = { id: string; ean: string; name: string; image_url: string | null; brand: string | null };
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -32,29 +40,37 @@ async function main() {
   const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
 
   // Priority 1: products already visible in the app (have store_prices) but missing image or brand
-  const { data: withStorePrices } = await supabase
+  const { data: withStorePrices, error: priorityError } = await supabase
     .from('products')
-    .select('id, ean, name, store_prices!inner(id)')
+    .select('id, ean, name, image_url, brand, store_prices!inner(id)')
     .not('ean', 'is', null)
     .or('image_url.is.null,brand.is.null')
     .limit(BATCH);
+  if (priorityError) {
+    console.error(`Query failed (products with store prices): ${priorityError.message}`);
+    process.exit(1);
+  }
 
-  const priorityProducts = (withStorePrices ?? []).map(({ store_prices: _sp, ...p }) => p) as { id: string; ean: string; name: string }[];
-  const toEnrich: { id: string; ean: string; name: string }[] = [...priorityProducts];
+  const priorityProducts = (withStorePrices ?? []).map(({ store_prices: _sp, ...p }) => p) as Candidate[];
+  const toEnrich: Candidate[] = [...priorityProducts];
 
   if (toEnrich.length < BATCH) {
     const seenIds = priorityProducts.map(p => p.id);
     let restQuery = supabase
       .from('products')
-      .select('id, ean, name')
+      .select('id, ean, name, image_url, brand')
       .not('ean', 'is', null)
       .or('image_url.is.null,brand.is.null')
       .limit(BATCH - toEnrich.length);
     if (seenIds.length > 0) {
       restQuery = restQuery.not('id', 'in', `(${seenIds.join(',')})`);
     }
-    const { data: rest } = await restQuery;
-    toEnrich.push(...(rest ?? []));
+    const { data: rest, error: restError } = await restQuery;
+    if (restError) {
+      console.error(`Query failed (remaining products): ${restError.message}`);
+      process.exit(1);
+    }
+    toEnrich.push(...((rest ?? []) as Candidate[]));
   }
 
   if (toEnrich.length === 0) {
@@ -70,16 +86,18 @@ async function main() {
 
   for (const product of toEnrich) {
     try {
-      const res = await fetch(`${OFF_BASE}/${product.ean}.json?fields=image_front_url,brands`, {
-        headers: { 'User-Agent': 'Poup-Price-App/1.0 (lima.galhardo@gmail.com)' },
-      });
+      let res: Response;
+      // A 429 pauses and retries the SAME product; skipping it would silently drop it from the run.
+      for (let attempt = 0; ; attempt++) {
+        res = await fetch(`${OFF_BASE}/${product.ean}.json?fields=image_front_url,brands`, {
+          headers: { 'User-Agent': USER_AGENT },
+        });
+        if (res.status !== 429 || attempt >= MAX_429_RETRIES) break;
+        console.warn(`  Rate limited by OFF — pausing 30s (retry ${attempt + 1}/${MAX_429_RETRIES})`);
+        await sleep(30_000);
+      }
 
       if (res.status === 404 || res.status === 301) { notFound++; await sleep(DELAY_MS); continue; }
-      if (res.status === 429) {
-        console.warn(`  Rate limited by OFF — pausing 30s`);
-        await sleep(30_000);
-        continue;
-      }
       if (!res.ok) { errors++; await sleep(DELAY_MS); continue; }
 
       const json: any = await res.json();
@@ -88,8 +106,8 @@ async function main() {
       const off = json.product;
       const updates: Record<string, string> = {};
 
-      if (off.image_front_url) updates.image_url = off.image_front_url;
-      if (off.brands)          updates.brand = off.brands.split(',')[0].trim();
+      if (off.image_front_url && !product.image_url) updates.image_url = off.image_front_url;
+      if (off.brands && !product.brand)              updates.brand = off.brands.split(',')[0].trim();
 
       if (Object.keys(updates).length === 0) { await sleep(DELAY_MS); continue; }
 
