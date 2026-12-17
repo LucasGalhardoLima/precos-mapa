@@ -1,7 +1,7 @@
 # Poup — Análise Fase 2 (ponto a ponto)
 
 > Documento interno · Julho 2026  
-> Premissas: app sem auth, dashboard restrito (Lucas + sócio), dados Cosmos em coleta diária, app ainda não lançado.
+> Premissas: app sem auth, dashboard restrito (Lucas + sócio), app ainda não lançado.
 
 ---
 
@@ -19,11 +19,9 @@
 
 ### Pipeline de dados ativo
 
-- **Cosmos API** (Bluesoft) — cron diário às 13h UTC via Vercel (`/api/cron/cosmos-daily-sync`)
 - 4 tokens com fallback por rate-limit (429)
 - Puxa produtos por data (`/products/by_date`), faz upsert por EAN
 - Traz: GTIN, descrição, marca, thumbnail, avg_price, categoria GPC
-- Mapeamento GPC → categorias Poup via tabela `cosmos_gpc_map` (67 códigos mapeados)
 - **Processo lento**: ~100-200 produtos/dia por token, muitos sem preço
 
 ### Pipeline de dados secundário
@@ -113,7 +111,6 @@ O que fazer DEPOIS de lançar para evoluir rumo à oferta tipo InfoPrice.
 
 | Ação | Impacto | Esforço |
 |------|---------|---------|
-| **Priorizar Cosmos por categoria** — focar tokens nos GTINs das categorias mais buscadas (alimentos, bebidas, higiene) em vez de sync genérico por data | Alto — garante que as categorias core tenham preço | Médio — precisa mudar a query do cron |
 | **Open Food Facts (OFF) como fallback** — já existe `scripts/enrich-from-off.ts` | Médio — traz imagens e dados nutricionais, raramente preço | Baixo — script já existe |
 | **Enrich via scraping de retailers** — já existe `scripts/archive/enrich-images-from-retailers.ts` (arquivado) | Alto — imagens reais dos produtos | Médio — manutenção de seletores CSS |
 | **Crowdsource de preços (pós-lançamento)** — usuários confirmam/reportam preços | Muito alto — dados reais, atualizados, geolocalizados | Alto — precisa de UX de contribuição |
@@ -152,7 +149,7 @@ O que fazer DEPOIS de lançar para evoluir rumo à oferta tipo InfoPrice.
 | **Auto-discovery de panfletos** | Crawler que busca novos PDFs em sites de supermercados automaticamente (o `/api/crawl` já existe como base) |
 | **OCR de panfletos físicos** | Usuários fotografam panfletos → extração via Vision AI |
 | **Matching automático aprimorado** | O `product-match.ts` já existe, mas precisa: matching por GTIN (mais preciso) + fallback fuzzy pg_trgm |
-| **Pipeline de confiança** | Score de confiança por fonte (Cosmos > panfleto digital > panfleto foto > crowdsource) |
+| **Pipeline de confiança** | Score de confiança por fonte (panfleto digital > panfleto foto > crowdsource) |
 | **Deduplicação robusta** | Migration 033 (`product_dedup`) existe, mas precisa tratar variações regionais |
 
 ---
@@ -227,16 +224,15 @@ O que fazer DEPOIS de lançar para evoluir rumo à oferta tipo InfoPrice.
 
 ---
 
-### 2.9 Competitividade de dados: Cosmos vs NFC-e vs Crowdsource
+### 2.9 Competitividade de dados: NFC-e vs Crowdsource
 
 | Fonte | Cobertura | Frescor | Custo | Esforço |
 |-------|-----------|---------|-------|---------|
-| **Cosmos (atual)** | Nacional, +25K GTINs | avg_price (histórico, não tempo real) | 4 tokens, rate-limited | Baixo (já funciona) |
 | **PDF de panfletos** | Regional, ofertas ativas | Semanal (quando panfleto é publicado) | Grátis (público) | Médio (extração + moderação) |
 | **Crowdsource (futuro)** | Hiperlocal, preço real na gôndola | Tempo real | Grátis (usuário contribui) | Alto (UX + gamificação + validação) |
 | **NFC-e (futuro)** | Nacional, preço de transação real | Tempo real (pós-compra) | Grátis (público via SEFAZ) | Alto (parser + integração SEFAZ) |
 
-**Recomendação Fase 2**: Manter Cosmos como backbone de catálogo (produtos, imagens, marcas). Adicionar panfletos para preços regionais reais. Priorizar NFC-e como diferencial de longo prazo — é o moat que a InfoPrice não tem e que o ClickSuper não usa.
+**Recomendação Fase 2**: Adicionar panfletos para preços regionais reais. Priorizar NFC-e como diferencial de longo prazo — é o moat que a InfoPrice não tem e que o ClickSuper não usa.
 
 ---
 
@@ -276,7 +272,6 @@ O que fazer DEPOIS de lançar para evoluir rumo à oferta tipo InfoPrice.
 
 | Risco | Probabilidade | Impacto | Mitigação |
 |-------|--------------|---------|-----------|
-| Cosmos rate-limit impede crescimento do catálogo | Alta | Médio | Diversificar fontes (OFF, panfletos, NFC-e) |
 | Busca quebrada impacta retention D1 | Alta | Crítico | P0 — fix obrigatório antes de lançar |
 | Sem analytics = lançar às cegas | Alta | Crítico | P0 — implementar anonymous_id |
 | ClickSuper lança B2B antes | Média | Alto | Velocidade de execução + vantagem de conhecimento IPA |

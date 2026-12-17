@@ -75,8 +75,7 @@ export interface Product {
   brand: string | null;
   reference_price: number;
   image_url: string | null;
-  ean: string | null;              // EAN-13 barcode, null until Cosmos-enriched
-  cosmos_synced_at: string | null; // ISO timestamp of last Cosmos sync
+  ean: string | null;              // EAN-13 barcode, null when unknown
   created_at: string;
   updated_at: string;
 }

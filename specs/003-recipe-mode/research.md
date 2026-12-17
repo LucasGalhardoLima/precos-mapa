@@ -45,7 +45,7 @@ Price source priority (matches existing app logic):
 1. Active promo (`promotions` where `status='active'` and within validity)
 2. Last price (`promotions` where `status='last_price'`)
 3. `store_prices` table (ERP/import prices)
-4. `products.reference_price` (Cosmos catalog fallback)
+4. `products.reference_price` (catalog fallback)
 
 **Alternatives considered**:
 - Client-side split-basket — feasible but requires downloading all price data to device
