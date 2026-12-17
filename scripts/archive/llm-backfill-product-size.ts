@@ -1,7 +1,7 @@
 /**
  * Second-pass size backfill for products the regex parser
  * (src/lib/parse-product-size.ts) left NULL — ~17,236 products as of
- * 2026-09-15, measured after the regex backfill (scripts/backfill-product-size.ts).
+ * 2026-09-15, measured after the regex backfill (scripts/archive/backfill-product-size.ts).
  *
  * Uses a LOCAL Ollama model (no API cost, no external network call) rather
  * than a hosted LLM — this was explicitly a "don't spend on LLM API calls"
@@ -13,9 +13,9 @@
  * (`ollama pull phi4:14b`).
  *
  * Usage (Node 20+):
- *   npx tsx --env-file=.env.local scripts/llm-backfill-product-size.ts
- *   npx tsx --env-file=.env.local scripts/llm-backfill-product-size.ts --dry-run
- *   npx tsx --env-file=.env.local scripts/llm-backfill-product-size.ts --limit 500
+ *   npx tsx --env-file=.env.local scripts/archive/llm-backfill-product-size.ts
+ *   npx tsx --env-file=.env.local scripts/archive/llm-backfill-product-size.ts --dry-run
+ *   npx tsx --env-file=.env.local scripts/archive/llm-backfill-product-size.ts --limit 500
  *
  * Required env:
  *   NEXT_PUBLIC_SUPABASE_URL
@@ -23,7 +23,7 @@
  */
 
 import { createClient } from "@supabase/supabase-js";
-import { isSaneSize, type SizeUnit } from "../src/lib/parse-product-size";
+import { isSaneSize, type SizeUnit } from "../../src/lib/parse-product-size";
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;

@@ -6,23 +6,13 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY!,
 );
 
+// UTC day start: created_at/updated_at are timestamptz and the scrapers run on UTC (GH Actions),
+// so a local-midnight cutoff would shift the window by the operator's offset.
 const startOfDay = new Date();
-startOfDay.setHours(0, 0, 0, 0);
+startOfDay.setUTCHours(0, 0, 0, 0);
 const iso = startOfDay.toISOString();
 
-const [
-  { count: createdToday },
-  { count: updatedToday },
-  { count: createdWithPrice },
-  { count: updatedWithPriceToday },
-  { count: totalProducts },
-  { count: totalWithPrice },
-  { count: pdfImportsToday },
-  { count: pdfImportsCompleted },
-  { count: storePricesCreatedToday },
-  { count: storePricesUpdatedToday },
-  { data: pdfImports },
-] = await Promise.all([
+const results = await Promise.all([
   supabase.from('products').select('*', { count: 'exact', head: true }).gte('created_at', iso),
   supabase.from('products').select('*', { count: 'exact', head: true }).gte('updated_at', iso),
   supabase.from('products').select('*', { count: 'exact', head: true }).gte('created_at', iso).not('reference_price', 'is', null),
@@ -35,14 +25,38 @@ const [
   supabase.from('store_prices').select('*', { count: 'exact', head: true }).gte('updated_at', iso),
   supabase.from('pdf_imports').select('id, filename, status, ofertas_count, processed_at, store_id').gte('created_at', iso).order('created_at', { ascending: false }),
 ]);
+const failed = results.find((r) => r.error);
+if (failed?.error) throw new Error(`query failed: ${failed.error.message}`);
+const [
+  { count: createdToday },
+  { count: updatedToday },
+  { count: createdWithPrice },
+  { count: updatedWithPriceToday },
+  { count: totalProducts },
+  { count: totalWithPrice },
+  { count: pdfImportsToday },
+  { count: pdfImportsCompleted },
+  { count: storePricesCreatedToday },
+  { count: storePricesUpdatedToday },
+  { data: pdfImports },
+] = results;
 
-const distinctProductsTodayQuery = await supabase
-  .from('store_prices')
-  .select('product_id')
-  .gte('updated_at', iso);
-const distinctProducts = new Set((distinctProductsTodayQuery.data ?? []).map((r) => r.product_id));
+// PostgREST caps a response at 1000 rows, so a single select undercounts: page through.
+// (A count query cannot give DISTINCT product_id, hence the paging.)
+const distinctProducts = new Set<string>();
+for (let from = 0; ; from += 1000) {
+  const { data, error } = await supabase
+    .from('store_prices')
+    .select('product_id')
+    .gte('updated_at', iso)
+    .order('id')
+    .range(from, from + 999);
+  if (error) throw new Error(`store_prices distinct products: ${error.message}`);
+  for (const r of data ?? []) distinctProducts.add(r.product_id);
+  if ((data?.length ?? 0) < 1000) break;
+}
 
-console.log(`Today (since ${iso}):`);
+console.log(`Today (UTC, since ${iso}):`);
 console.log(`  Products created:        ${createdToday}`);
 console.log(`  Products updated:        ${updatedToday}`);
 console.log(`  Products w/ price (new): ${createdWithPrice}`);

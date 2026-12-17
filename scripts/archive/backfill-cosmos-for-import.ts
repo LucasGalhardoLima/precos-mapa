@@ -5,7 +5,7 @@
  * enrichProductFromCosmos for the rest.
  *
  * Usage (Node 20+):
- *   npx tsx --env-file=.env.local scripts/backfill-cosmos-for-import.ts <importId>
+ *   npx tsx --env-file=.env.local scripts/archive/backfill-cosmos-for-import.ts <importId>
  *
  * Required env:
  *   NEXT_PUBLIC_SUPABASE_URL
@@ -14,7 +14,7 @@
  */
 
 import { createClient } from "@supabase/supabase-js";
-import { enrichProductFromCosmos } from "../src/lib/product-match";
+import { enrichProductFromCosmos } from "../../src/lib/product-match";
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -30,7 +30,7 @@ if (!process.env.COSMOS_API_TOKEN) {
 
 const importId = process.argv[2];
 if (!importId) {
-  console.error("Usage: npx tsx scripts/backfill-cosmos-for-import.ts <importId>");
+  console.error("Usage: npx tsx scripts/archive/backfill-cosmos-for-import.ts <importId>");
   process.exit(1);
 }
 

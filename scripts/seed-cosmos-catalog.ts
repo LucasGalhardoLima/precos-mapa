@@ -1,11 +1,18 @@
 /**
  * One-time bulk seed script: populates the products table from Cosmos by Bluesoft.
  *
+ * Safe by default: a plain run is a DRY RUN — it prints the plan and makes no Cosmos
+ * calls (the token quota is scarce), no database writes and no checkpoint changes.
+ * Writing needs --apply. Phase 1 only INSERTS EANs that do not exist yet
+ * (ignoreDuplicates): it never overwrites name/category_id of products already in the
+ * catalog (scraped products are the source of truth for those).
+ *
  * Usage (Node 20+):
- *   npx tsx --env-file=.env.local scripts/seed-cosmos-catalog.ts
+ *   npx tsx --env-file=.env.local scripts/seed-cosmos-catalog.ts            # dry run
+ *   npx tsx --env-file=.env.local scripts/seed-cosmos-catalog.ts --apply
  *
  * Or with dotenv installed:
- *   npx tsx scripts/seed-cosmos-catalog.ts  (requires dotenv in package.json)
+ *   npx tsx scripts/seed-cosmos-catalog.ts --apply  (requires dotenv in package.json)
  *
  * Required env vars (add to .env.local):
  *   NEXT_PUBLIC_SUPABASE_URL
@@ -17,6 +24,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { parseWriteMode, type WriteMode } from './lib/write-guard';
 
 // ---------------------------------------------------------------------------
 // Config
@@ -294,6 +302,28 @@ async function main() {
     process.exit(1);
   }
 
+  let mode: WriteMode;
+  try {
+    mode = parseWriteMode(process.argv.slice(2));
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : err);
+    process.exit(1);
+  }
+  if (mode.force) {
+    console.error('--force is not supported by this script');
+    process.exit(1);
+  }
+
+  if (!mode.apply) {
+    const totalTermsPlanned = Object.values(SEED_TERMS).reduce((n, t) => n + t.length, 0);
+    const done = loadCheckpoint().size;
+    console.log(`DRY RUN — target ${new URL(SUPABASE_URL).host}`);
+    console.log(`  ${totalTermsPlanned} search terms, ${done} already in the checkpoint, ${COSMOS_TOKENS.length} Cosmos token(s) configured.`);
+    console.log('  Would insert products whose EAN does not exist yet (existing products untouched), then enrich missing price/image/brand.');
+    console.log('  No Cosmos calls, writes or checkpoint changes made. Add --apply to run.');
+    return;
+  }
+
   const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
 
   // Load GPC→category map from DB once
@@ -401,9 +431,11 @@ async function main() {
         cosmos_synced_at: new Date().toISOString(),
       }));
 
+      // ignoreDuplicates: existing EANs are left as they are. An overwriting upsert here
+      // replaced the name/category_id of products already in the catalog (scraped ones).
       const { error } = await supabase
         .from('products')
-        .upsert(rows, { onConflict: 'ean', ignoreDuplicates: false });
+        .upsert(rows, { onConflict: 'ean', ignoreDuplicates: true });
 
       if (error) {
         console.error(`  [${term}] Upsert error:`, error.message);
@@ -422,7 +454,7 @@ async function main() {
   console.log('\n════════════════════════════════════');
   console.log(`Phase 1 complete`);
   console.log(`  Cosmos queries:    ${queryCount}`);
-  console.log(`  Products upserted: ${totalUpserted}`);
+  console.log(`  Products submitted (new EANs inserted, existing left untouched): ${totalUpserted}`);
   console.log(`  Terms skipped:     ${totalSkipped}`);
   console.log(`  Errors:            ${totalErrors}`);
   console.log('════════════════════════════════════');

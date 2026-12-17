@@ -5,8 +5,8 @@
  * rest stay NULL for a future LLM pass over the harder ~36%.
  *
  * Usage (Node 20+):
- *   npx tsx --env-file=.env.local scripts/backfill-product-size.ts
- *   npx tsx --env-file=.env.local scripts/backfill-product-size.ts --dry-run
+ *   npx tsx --env-file=.env.local scripts/archive/backfill-product-size.ts
+ *   npx tsx --env-file=.env.local scripts/archive/backfill-product-size.ts --dry-run
  *
  * Required env:
  *   NEXT_PUBLIC_SUPABASE_URL
@@ -14,7 +14,7 @@
  */
 
 import { createClient } from "@supabase/supabase-js";
-import { parseProductSize } from "../src/lib/parse-product-size";
+import { parseProductSize } from "../../src/lib/parse-product-size";
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;

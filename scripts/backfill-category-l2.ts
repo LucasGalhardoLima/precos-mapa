@@ -17,10 +17,17 @@
  *
  * Idempotent: a row with normalized_by set is never touched unless --force.
  *
+ * Safe by default: a plain run is a DRY RUN (no writes). Writing needs --apply.
+ * --force drops the "normalized_by IS NULL" guard and so overwrites values set by
+ * the LLM, ean_inherit or by hand; it needs --apply and --expect=<N>, the row
+ * count the dry run printed for "--force would touch", so a changed table aborts
+ * instead of overwriting (same pattern as scripts/prune-import-storage.ts).
+ *
  * Usage (Node 20+):
- *   npx tsx --env-file=.env.local scripts/backfill-category-l2.ts --dry-run
- *   npx tsx --env-file=.env.local scripts/backfill-category-l2.ts
- *   npx tsx --env-file=.env.local scripts/backfill-category-l2.ts --force
+ *   npx tsx --env-file=.env.local scripts/backfill-category-l2.ts            # dry run
+ *   npx tsx --env-file=.env.local scripts/backfill-category-l2.ts --apply
+ *   npx tsx --env-file=.env.local scripts/backfill-category-l2.ts --apply --force --expect=1234
+ *   npx tsx --env-file=.env.local scripts/backfill-category-l2.ts --refine-only [--apply]
  */
 
 import { createClient } from "@supabase/supabase-js";
@@ -32,6 +39,7 @@ import {
 } from "../src/lib/savegnago-vtex";
 import { refineCategoryL2 } from "../src/lib/category-refinement";
 import { loadLeafCategoryMap, resolveCategoryL2 } from "../src/lib/savegnago-leaf-category";
+import { assertExpected, parseWriteMode, timestampedBackupPath, type WriteMode } from "./lib/write-guard";
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -40,9 +48,16 @@ if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
   process.exit(1);
 }
 
-const DRY_RUN = process.argv.includes("--dry-run");
+let mode: WriteMode;
+try {
+  mode = parseWriteMode(process.argv.slice(2));
+} catch (err) {
+  console.error(err instanceof Error ? err.message : err);
+  process.exit(1);
+}
+const DRY_RUN = !mode.apply;
+const FORCE = mode.force;
 const REFINE_ONLY = process.argv.includes("--refine-only");
-const FORCE = process.argv.includes("--force");
 const CHUNK = 200;
 const REVIEW_FILE = resolve(process.cwd(), "scripts/.scrape-category-l2-review.csv");
 
@@ -104,6 +119,19 @@ async function walkTree(): Promise<{ bySlug: Map<string, Set<string>>; stats: Re
   return { bySlug, stats, review };
 }
 
+/** Rows the savegnago_tree step would touch under --force: every product with one of these EANs, normalized or not. */
+async function countByEan(bySlug: Map<string, Set<string>>): Promise<number> {
+  let n = 0;
+  for (const eans of bySlug.values()) {
+    for (const part of chunks([...eans], CHUNK)) {
+      const { count, error } = await supabase.from("products").select("id", { count: "exact", head: true }).in("ean", part);
+      if (error) throw new Error(`count by ean: ${error.message}`);
+      n += count ?? 0;
+    }
+  }
+  return n;
+}
+
 async function writeByEan(bySlug: Map<string, Set<string>>): Promise<number> {
   let written = 0;
   for (const [slug, eans] of bySlug) {
@@ -127,7 +155,7 @@ interface EanRow {
   normalized_by: string | null;
 }
 
-async function inheritByPaddedEan(): Promise<{ groups: number; written: number }> {
+async function planInheritByPaddedEan(force: boolean): Promise<{ matched: number; idsBySlug: Map<string, string[]> }> {
   const rows: EanRow[] = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await supabase
@@ -156,27 +184,29 @@ async function inheritByPaddedEan(): Promise<{ groups: number; written: number }
     if (donors.size !== 1) continue;
     const slug = [...donors][0];
     for (const r of group) {
-      if (FORCE ? r.normalized_by === "savegnago_tree" : r.normalized_by !== null) continue;
+      if (force ? r.normalized_by === "savegnago_tree" : r.normalized_by !== null) continue;
       matched++;
       idsBySlug.set(slug, [...(idsBySlug.get(slug) ?? []), r.id]);
     }
   }
 
+  return { matched, idsBySlug };
+}
+
+async function writeInherit(idsBySlug: Map<string, string[]>): Promise<number> {
   let written = 0;
-  if (!DRY_RUN) {
-    for (const [slug, ids] of idsBySlug) {
-      for (const part of chunks(ids, CHUNK)) {
-        const q = supabase
-          .from("products")
-          .update({ category_l2: slug, normalized_by: "ean_inherit", normalized_at: new Date().toISOString() })
-          .in("id", part);
-        const { data, error } = await (FORCE ? q : q.is("normalized_by", null)).select("id");
-        if (error) throw new Error(`inherit ${slug}: ${error.message}`);
-        written += data?.length ?? 0;
-      }
+  for (const [slug, ids] of idsBySlug) {
+    for (const part of chunks(ids, CHUNK)) {
+      const q = supabase
+        .from("products")
+        .update({ category_l2: slug, normalized_by: "ean_inherit", normalized_at: new Date().toISOString() })
+        .in("id", part);
+      const { data, error } = await (FORCE ? q : q.is("normalized_by", null)).select("id");
+      if (error) throw new Error(`inherit ${slug}: ${error.message}`);
+      written += data?.length ?? 0;
     }
   }
-  return { groups: matched, written };
+  return written;
 }
 
 interface TreeRow {
@@ -213,7 +243,11 @@ async function refineExistingTreeRows(): Promise<void> {
     moves.set(key, (moves.get(key) ?? 0) + 1);
   }
 
-  const file = resolve(process.cwd(), `scripts/.scrape-refine-${DRY_RUN ? "dryrun" : "backup"}.csv`);
+  // Timestamped so a second run cannot overwrite the first run's old values; written
+  // only on --apply and before the DB write, so a failed write still leaves the revert file.
+  const file = DRY_RUN
+    ? resolve(process.cwd(), "scripts/.scrape-refine-dryrun.csv")
+    : timestampedBackupPath(resolve(process.cwd(), "scripts"), ".scrape-refine-backup", new Date());
   writeFileSync(file, changes.join("\n"));
   console.log(`refine: ${rows.length} tree rows read, ${changes.length - 1} would change. ${DRY_RUN ? "Diff" : "Old values"}: ${file}`);
   for (const [key, n] of [...moves].sort((a, b) => b[1] - a[1])) console.log(`  ${n}  ${key}`);
@@ -236,7 +270,8 @@ async function refineExistingTreeRows(): Promise<void> {
 }
 
 async function main() {
-  console.log(`${DRY_RUN ? "DRY RUN — no writes" : FORCE ? "LIVE --force" : "LIVE"}\n`);
+  console.log(`Target: ${new URL(SUPABASE_URL!).host}`);
+  console.log(`${DRY_RUN ? "DRY RUN — no writes (add --apply to write)" : FORCE ? "APPLY --force" : "APPLY"}\n`);
   if (REFINE_ONLY) {
     await refineExistingTreeRows();
     return;
@@ -245,16 +280,27 @@ async function main() {
   writeFileSync(REVIEW_FILE, review.join("\n"));
   console.log("Tree walk:", stats, `\nUnassigned-product review: ${REVIEW_FILE}`);
 
-  if (DRY_RUN) {
-    console.log(`Would write ${[...bySlug.values()].reduce((n, s) => n + s.size, 0)} EANs across ${bySlug.size} categories.`);
-  } else {
-    console.log(`savegnago_tree: ${await writeByEan(bySlug)} products updated.`);
+  const inherit = await planInheritByPaddedEan(FORCE);
+
+  if (DRY_RUN || FORCE) {
+    // The number --force would overwrite (already-normalized rows included), so the
+    // operator can pass it back as --expect=N and the apply aborts if the table moved.
+    const forceInherit = FORCE ? inherit : await planInheritByPaddedEan(true);
+    const total = (await countByEan(bySlug)) + forceInherit.matched;
+    if (DRY_RUN) {
+      console.log(`Would write ${[...bySlug.values()].reduce((n, s) => n + s.size, 0)} EANs across ${bySlug.size} categories.`);
+      console.log(`ean_inherit: ${inherit.matched} candidate rows.`);
+      console.log(`--force would touch ${total} rows (overwrites LLM/ean_inherit/manual values). To do that: --apply --force --expect=${total}`);
+      return;
+    }
+    assertExpected(total, mode.expect);
   }
-  const inherit = await inheritByPaddedEan();
-  console.log(`ean_inherit: ${inherit.groups} candidate rows, ${inherit.written} updated.`);
+
+  console.log(`savegnago_tree: ${await writeByEan(bySlug)} products updated.`);
+  console.log(`ean_inherit: ${inherit.matched} candidate rows, ${await writeInherit(inherit.idsBySlug)} updated.`);
 }
 
 main().catch((err) => {
-  console.error("Fatal error:", err);
+  console.error("Fatal error:", err instanceof Error ? err.message : err);
   process.exit(1);
 });

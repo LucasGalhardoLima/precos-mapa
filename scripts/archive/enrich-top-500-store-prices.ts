@@ -12,7 +12,7 @@
  * product visibility in the app right now.
  *
  * Usage:
- *   npx tsx --env-file=.env.local scripts/enrich-top-500-store-prices.ts
+ *   npx tsx --env-file=.env.local scripts/archive/enrich-top-500-store-prices.ts
  *
  * Required env vars:
  *   NEXT_PUBLIC_SUPABASE_URL

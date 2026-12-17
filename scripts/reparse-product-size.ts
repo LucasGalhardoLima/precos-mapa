@@ -6,16 +6,19 @@
  *
  * Only rows whose stored size equals what the *previous* parser returned are touched
  * (regex-derived). A row whose size came from somewhere else — e.g. the local-LLM
- * backfill (scripts/llm-backfill-product-size.ts) — is left alone, even if the new
+ * backfill (scripts/archive/llm-backfill-product-size.ts) — is left alone, even if the new
  * parser would return null for it.
+ *
+ * Safe by default: a plain run is a DRY RUN; writing needs --apply.
  *
  * Usage (Node 20+):
  *   git show <commit before the parser change>:src/lib/parse-product-size.ts > /tmp/legacy-parser.ts
- *   npx tsx --env-file=.env.local scripts/reparse-product-size.ts --legacy-parser /tmp/legacy-parser.ts --dry-run
- *   npx tsx --env-file=.env.local scripts/reparse-product-size.ts --legacy-parser /tmp/legacy-parser.ts
+ *   npx tsx --env-file=.env.local scripts/reparse-product-size.ts --legacy-parser /tmp/legacy-parser.ts          # dry run
+ *   npx tsx --env-file=.env.local scripts/reparse-product-size.ts --legacy-parser /tmp/legacy-parser.ts --apply
  *
- * Writes scripts/.scrape-reparse-size-{dryrun,backup}.csv (id, name, old, new) — the
- * backup is the old values, enough to revert.
+ * Writes scripts/.scrape-reparse-size-dryrun.csv on a dry run, and on --apply a
+ * timestamped scripts/.scrape-reparse-size-backup-<UTC stamp>.csv (id, name, old, new),
+ * written before the DB write — the old values, enough to revert.
  */
 
 import { createClient } from "@supabase/supabase-js";
@@ -23,6 +26,7 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseProductSize, type ParsedSize } from "../src/lib/parse-product-size";
+import { parseWriteMode, timestampedBackupPath, type WriteMode } from "./lib/write-guard";
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -31,7 +35,18 @@ if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
   process.exit(1);
 }
 
-const DRY_RUN = process.argv.includes("--dry-run");
+let mode: WriteMode;
+try {
+  mode = parseWriteMode(process.argv.slice(2));
+} catch (err) {
+  console.error(err instanceof Error ? err.message : err);
+  process.exit(1);
+}
+if (mode.force) {
+  console.error("--force is not supported by this script");
+  process.exit(1);
+}
+const DRY_RUN = !mode.apply;
 const legacyArg = process.argv.indexOf("--legacy-parser");
 if (legacyArg === -1 || !process.argv[legacyArg + 1]) {
   console.error("Missing --legacy-parser <file> (the previous parse-product-size.ts, see usage)");
@@ -84,7 +99,11 @@ async function main() {
   const withCategory = changes.filter((c) => c.row.category_l2).length;
 
   const csv = ["id,name,old,new", ...changes.map((c) => [c.row.id, `"${c.row.name.replace(/"/g, '""')}"`, fmt(c.old), fmt(c.next)].join(","))];
-  const file = resolve(process.cwd(), `scripts/.scrape-reparse-size-${DRY_RUN ? "dryrun" : "backup"}.csv`);
+  // Timestamped so a second run cannot overwrite the first run's old values; the CSV is
+  // written before the DB write so a failed write still leaves the revert file.
+  const file = DRY_RUN
+    ? resolve(process.cwd(), "scripts/.scrape-reparse-size-dryrun.csv")
+    : timestampedBackupPath(resolve(process.cwd(), "scripts"), ".scrape-reparse-size-backup", new Date());
   writeFileSync(file, csv.join("\n"));
 
   console.log(`${rows.length} products · ${notRegexDerived} with a stored size that is not the old parser's (left alone) · ${changes.length} would change (${withCategory} with a category_l2, ${changes.length - withCategory} without)`);
