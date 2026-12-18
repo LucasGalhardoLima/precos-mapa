@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { daysAgo, isStale } from '@/lib/resposta';
+import { chainLabelForStore } from '@/lib/chains';
 
 // Raw shape of one row inside search_products_with_prices' jsonb array
 // (supabase/migrations/072_hide_promotions_from_consumer_app.sql, the
@@ -68,7 +69,8 @@ export function mapSearchRow(row: RawSearchRow): SearchResult {
     return { ...base, hasPriceToday: false, price: null, winnerStoreName: null, winnerStoreId: null, singleStore: row.prices.length <= 1 };
   }
   const winner = fresh.reduce((best, p) => (p.price < best.price ? p : best));
-  return { ...base, hasPriceToday: true, price: winner.price, winnerStoreName: winner.store_name, winnerStoreId: winner.store_id, singleStore: fresh.length <= 1 };
+  return { ...base, hasPriceToday: true, price: winner.price, // Chain, not branch: the app promises 4 chains ("Tenda"), and Raiz tallies wins by this label.
+    winnerStoreName: chainLabelForStore(winner.store_name) ?? winner.store_name, winnerStoreId: winner.store_id, singleStore: fresh.length <= 1 };
 }
 
 // "Sem preço hoje" goes to the end of the list (docs/poup-mlp-decisoes.md,

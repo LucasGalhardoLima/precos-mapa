@@ -323,7 +323,8 @@ export default function ProductScreen() {
                     onSwap={() => setPickerVisible(true)}
                   />
                 ))}
-            {view.hereAbsent ? (
+            {/* Expanded, the nearest branch of the 'aqui' chain already carries 'você está aqui'; a second row would duplicate it. */}
+            {view.hereAbsent && !(expanded && nearestBranchId) ? (
               <StoreRow
                 key={`absent-${view.hereAbsent}`}
                 storeName={view.hereAbsent}
