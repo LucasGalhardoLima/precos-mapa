@@ -410,7 +410,9 @@ export function buildRespostaView(
       pricePerUnit: null,
       comparison: null,
       whereRows: [],
-      hereAbsent: null,
+      // Decisão 5 (2026-12-17): 'aqui' is about the place, so 'trocar ›' stays even
+      // when no chain is fresh — nothing is fresh here, so the chosen chain is always absent.
+      hereAbsent: hereChain,
       whereHasMore: branchRows.length > 0,
       branchRows,
       staleStores: [],

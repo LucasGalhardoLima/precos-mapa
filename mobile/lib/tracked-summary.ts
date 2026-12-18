@@ -1,3 +1,4 @@
+import { chainLabelForStore } from '@/lib/chains';
 import { formatBRL, isFreshEntry, mapSearchRow, type RawPriceEntry } from '@/hooks/use-search';
 import type { TrackedRow } from '@/hooks/use-tracked-summary';
 import { displayProductName, formatSize, parseDefaultSize, type SizeFilter } from '@/lib/onboarding';
@@ -59,7 +60,7 @@ export async function resolveTrackedRow(rec: TrackedRecordWithProduct, fetch: Su
       size,
       hasPriceToday: !!winner,
       priceLabel: winner ? formatBRL(winner.price) : '—',
-      winnerStoreName: winner?.store_name ?? null,
+      winnerStoreName: winner ? (chainLabelForStore(winner.store_name) ?? winner.store_name) : null,
     };
   }
 
